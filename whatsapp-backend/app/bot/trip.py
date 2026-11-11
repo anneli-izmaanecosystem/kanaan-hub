@@ -1575,66 +1575,36 @@ def driver_completed_ride(trip_id: int, driver: Row) -> None:
         notify_first("ops", ops, trip_id, ["kn_ops_trip_closed_v3", "kn_ops_trip_closed_v2"], [trip.ref, to_label(trip), money])
 
 
-RATINGS = {
-    5: "⭐⭐⭐⭐⭐ Excellent",
-    4: "⭐⭐⭐⭐ Good",
-    3: "⭐⭐⭐ Okay",
-    2: "⭐⭐ Poor",
-    1: "⭐ Very poor",
-}
+GOOGLE_REVIEW_TEMPLATE = "kn_guest_google_review"
+GOOGLE_REVIEW_BUTTON = "Review us on Google"
+
+
+def google_review_text(driver: str, place: str) -> str:
+    """The review card's text - the same as kn_guest_google_review's, for the message with
+    the link button sent while that template is not approved on Meta."""
+    return (f"How was your ride with {driver} to {place}?\n"
+            "Please tap below to leave a review for Kanaan Guest Farm on Google Maps - it helps other guests find us.")
 
 
 def request_review(trip: Row) -> None:
-    """Asks the guest to rate the ride, 1-5 stars — once per trip, after it is paid."""
+    """The last message of a ride, once it is paid: a button that opens Kanaan's review page
+    on Google Maps - once per trip."""
     if any(e.event == "review_requested" for e in events_for(trip.id)):
         return
     record(trip.id, "system", "review_requested")
     driver = driver_for(trip)
-    _guarded(trip.id, "review request", lambda: wa.send_list(
-        wa.to_wa_id(trip.guest_phone),
-        f"How was your ride{f' with {driver.name}' if driver else ''} to {to_label(trip)}?\n"
-        "Tap below to rate it - it helps us look after every guest.",
-        "Rate your ride",
-        [{"id": f"guest:rating:{stars}", "title": label} for stars, label in RATINGS.items()],
-        trip.id))
+    body = [" ".join(str(p).split()) for p in (driver.name if driver else "your driver", to_label(trip))]
+    to = wa.to_wa_id(trip.guest_phone)
 
+    def send():
+        try:
+            return wa.send_template(to, GOOGLE_REVIEW_TEMPLATE, body, trip.id)
+        except wa.WhatsAppError as err:
+            log.warning("%s not usable (%s) - sending it as a message with a link button", GOOGLE_REVIEW_TEMPLATE, err)
+            return wa.send_cta_url(to, google_review_text(*body), GOOGLE_REVIEW_BUTTON,
+                                   get_settings().kanaan_google_review_url, trip.id)
 
-def guest_rated(trip_id: int, stars: int) -> bool:
-    """Records the rating. Returns True when the guest is asked what went wrong (3 or
-    fewer stars), so the conversation waits for that note."""
-    trip = get_trip(trip_id)
-    if not trip or stars not in RATINGS:
-        return False
-    if any(e.event == "review_rating" for e in events_for(trip_id)):
-        say("guest", trip.guest_phone, trip_id, "Thank you - we already have your rating for this ride.")
-        return False
-    record(trip_id, "guest", "review_rating", str(stars))
-    if stars >= 4:
-        say("guest", trip.guest_phone, trip_id, "Thank you for the rating! We hope to drive you again soon.", [BOOK_AGAIN])
-        return False
-    say("guest", trip.guest_phone, trip_id,
-        "Sorry it was not better. What went wrong? Type a short note and Anneli will look into it.",
-        [("review:skip", "Skip")])
-    ops = ops_number()
-    if ops:
-        say("ops", ops, trip_id, f"Trip {trip.ref} - the guest rated it {stars}/5. Their note will follow if they leave one.")
-    return True
-
-
-def guest_review_note(trip_id: int, note: Optional[str]) -> None:
-    """The note after a low rating, or None if the guest skipped it."""
-    trip = get_trip(trip_id)
-    if not trip:
-        return
-    if note:
-        record(trip_id, "guest", "review_comment", note[:1000])
-        say("guest", trip.guest_phone, trip_id,
-            f"Thank you for telling us. Anneli will be in touch - or call her on {load_settings().ops_phone}.", [BOOK_AGAIN])
-        ops = ops_number()
-        if ops:
-            say("ops", ops, trip_id, f'Trip {trip.ref} - guest review: "{note[:500]}". Worth a call.')
-    else:
-        say("guest", trip.guest_phone, trip_id, "No problem. Thank you for travelling with us.", [BOOK_AGAIN])
+    _guarded(trip.id, f"{GOOGLE_REVIEW_TEMPLATE} to guest", send)
 
 
 def guest_feedback(trip_id: int, good: bool) -> None:

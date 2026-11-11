@@ -98,6 +98,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import paystack  # noqa: E402
 from app.bot import hub_db, scheduler, trip as T, wa  # noqa: E402
+from app.config import get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 
 sent: list[dict] = []
@@ -192,6 +193,11 @@ PICKUP_ROWS = ["from:farm", "from:preset:perrys", "from:preset:lowveld", "from:p
 
 def to(m: dict) -> str:
     return "+" + m["to"]
+
+
+def google_review(m: dict) -> bool:
+    """The ride's last message to the guest: the Google Maps review card."""
+    return m["type"] == "template" and m["template"]["name"] == T.GOOGLE_REVIEW_TEMPLATE
 
 
 def trip_row(ref=None):
@@ -390,11 +396,14 @@ check(any(buttons(m) == ["driver:complete"] for m in out if to(m) == DRIVER)
 out = tap(DRIVER, "driver:complete")
 check(trip_row(trip["ref"])["status"] == "completed", "ride completed")
 check(any("already paid" in body_of(m) for m in out if to(m) == GUEST), "paid guest is not asked again")
-review = next((m for m in out if to(m) == GUEST and m.get("interactive", {}).get("type") == "list"), None)
-check(review is not None and len(review["interactive"]["action"]["sections"][0]["rows"]) == 5,
-      "already paid: the 1-5 star review goes out at ride complete")
+review = next((m for m in out if to(m) == GUEST and m["type"] == "template" and m["template"]["name"] == T.GOOGLE_REVIEW_TEMPLATE), None)
+_done = T.get_trip(trip["id"])
+check(review is not None and params_of(review) == [T.driver_for(_done).name, T.to_label(_done)],
+      "already paid: the Google review card (driver, destination) goes out at ride complete")
+check(not any(m.get("interactive", {}).get("type") == "list" for m in out if to(m) == GUEST), "no 1-5 star rating any more")
 out = pick(GUEST, "guest:rating:5")
-check(any("Thank you for the rating" in body_of(m) for m in out), "5 stars thanked")
+check(any("Thank you for the rating" in body_of(m) and buttons(m) == ["book"] for m in out),
+      "a tap on a star list sent before the change is thanked, with Book a car")
 out = tap(GUEST, "guest:feedback:good")
 check(any("Safe onward travels" in body_of(m) for m in out), "feedback handled after the trip closed")
 
@@ -561,18 +570,30 @@ new = sent[start:]
 check(any("Payment of R 300 received" in body_of(m) for m in new if to(m) == GUEST4), "payment confirmed to the guest")
 check(sum(1 for m in new if to(m) == DRIVER and buttons(m) == ["driver:complete"]) == 1,
       "paid: the driver gets Ride complete - once, though Paystack confirmed twice")
+# Until kn_guest_google_review is created on Meta, the same text and the link go as a message.
+def _no_review_template(payload, trip_id=None, redact=None):
+    if payload.get("type") == "template" and payload["template"]["name"] == T.GOOGLE_REVIEW_TEMPLATE:
+        raise wa.WhatsAppError("(#132001) Template name does not exist in the translation", 404)
+    return _real_send(payload, trip_id, redact)
+
+
+wa._send = _no_review_template
 out = tap(DRIVER, "driver:complete", "Ride complete")
+wa._send = _real_send
 check(trip_row(trip4["ref"])["status"] == "completed", "ride completed after payment")
-check(sum(1 for m in out if to(m) == GUEST4 and m.get("interactive", {}).get("type") == "list") == 1, "the review is asked, once")
-out = pick(GUEST4, "guest:rating:2")
-check(any("What went wrong" in body_of(m) for m in out if to(m) == GUEST4) and any("rated it 2/5" in body_of(m) for m in out if to(m) == OPS),
-      "2 stars: guest asked what went wrong, Anneli told the rating")
-out = text(GUEST4, "Driver was 20 minutes late")
-check(any("Driver was 20 minutes late" in body_of(m) for m in out if to(m) == OPS), "the note reaches Anneli")
-with hub_db.begin() as c:
-    from sqlalchemy import text as sql
-    ev = dict(c.execute(sql("select event, detail from trip_events where trip_id = :t and event like 'review%'"), {"t": trip4["id"]}).all())
-check(ev.get("review_rating") == "2" and ev.get("review_comment") == "Driver was 20 minutes late", "rating and note saved on the trip")
+_review_tpl = json.loads((ROOT / "app/sim/templates.json").read_text(encoding="utf-8"))[T.GOOGLE_REVIEW_TEMPLATE]
+_done4 = T.get_trip(trip4["id"])
+_review_text = _review_tpl["body"].replace("{{1}}", T.driver_for(_done4).name).replace("{{2}}", T.to_label(_done4))
+cards = [m for m in out if to(m) == GUEST4 and m.get("interactive", {}).get("type") == "cta_url"]
+link = cards[0]["interactive"]["action"]["parameters"] if cards else {}
+check(len(cards) == 1 and body_of(cards[0]) == _review_text and link.get("display_text") == _review_tpl["buttons"][0]["text"]
+      and link.get("url") == _review_tpl["buttons"][0]["url"] == get_settings().kanaan_google_review_url
+      and link["url"].startswith("https://search.google.com/local/writereview?placeid="),
+      "template not on Meta yet: the guest gets the same text and the Review us on Google link, once")
+check(not any(m.get("interactive", {}).get("type") == "list" for m in out if to(m) == GUEST4), "and no star rating")
+start = len(sent)
+T.request_review(_done4)
+check(not sent[start:], "the review link goes once per trip")
 
 # ── 6d. payment failed / cancelled / succeeded: everyone is told ─────────────
 print("6d. payment outcomes")
@@ -956,7 +977,7 @@ complete_prompts = [m for m in sent[start:] if to(m) == DRIVER and buttons(m) ==
 check(len(complete_prompts) == 1, "paid: the driver gets ONE Ride complete prompt")
 new = together(*[(tap, (DRIVER, "driver:complete", "Ride complete"), {"context": complete_prompts[0]["_id"]})] * 2)
 check(trip_row(trip11["ref"])["status"] == "completed", "double-tapped Ride complete closes the trip")
-check(sum(1 for m in new if to(m) == GUEST10 and m.get("interactive", {}).get("type") == "list") == 1, "ONE review request")
+check(sum(1 for m in new if to(m) == GUEST10 and google_review(m)) == 1, "ONE Google review card")
 check(sum(1 for m in new if to(m) == OPS and m["type"] == "template") == 1, "Anneli gets ONE trip-closed card")
 out = tap(DRIVER, "driver:complete", "Ride complete", context=complete_prompts[0]["_id"])
 check(any("is already closed" in body_of(m) for m in out), "a later tap on the closed trip: 'already closed'")
@@ -1343,8 +1364,8 @@ check(res.status_code == 200 and "already paid" in res.text and ">Agree</button>
 out = tap(DRIVER, "driver:complete", "Ride complete")
 closed_card = next((m for m in out if to(m) == OPS and m["type"] == "template"), None)
 check(trip_row(tL["ref"])["status"] == "completed" and any("already paid" in body_of(m) for m in out if to(m) == GUEST14)
-      and any(m.get("interactive", {}).get("type") == "list" for m in out if to(m) == GUEST14),
-      "L: Ride complete closes the trip as after any payment - the review follows")
+      and any(google_review(m) for m in out if to(m) == GUEST14),
+      "L: Ride complete closes the trip as after any payment - the Google review follows")
 check(closed_card is not None and "paid by card on the driver's card machine" in params_of(closed_card)[2],
       "L: Anneli's trip-closed card says it was paid on the card machine")
 

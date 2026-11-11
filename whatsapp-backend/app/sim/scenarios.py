@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 from sqlalchemy import text
 
 from app.bot import hub_db, trip as T
+from app.config import get_settings
 
 HERE = Path(__file__).parent
 PACE = 0.9  # seconds between taps, so the chat can be followed live
@@ -69,6 +70,13 @@ def _pay(ms: list[dict[str, Any]], outcome: str) -> list[dict[str, Any]]:
 
 def _ids(m: Optional[dict[str, Any]]) -> list[str]:
     return [b["id"] for b in (m or {}).get("buttons", [])]
+
+
+def _google_review(m: dict[str, Any]) -> bool:
+    """The ride's last message to the guest: the Google review card, its button opening
+    Kanaan's review page on Google Maps."""
+    return (m.get("template") == T.GOOGLE_REVIEW_TEMPLATE and bool(m.get("cta"))
+            and m["cta"]["url"] == get_settings().kanaan_google_review_url)
 
 
 def _rows(m: Optional[dict[str, Any]]) -> list[str]:
@@ -251,14 +259,15 @@ def s_farm_pay_now() -> None:
     _check("Already paid: no 'Pay now' for the guest at the destination; the driver gets 'Ride complete'",
            not _out(ms, "guest", lambda m: m.get("cta")) and _ids(_out(ms, "driver", lambda m: m["buttons"])) == ["driver:complete"], ["C31", "C18"])
     ms = _do("driver", kind="button", id="driver:complete", title="Ride complete", context=_out(ms, "driver", lambda m: m["buttons"])["wamid"]); log += ms
-    review = _out(ms, "guest", lambda m: m.get("list"))
-    _check("Paid, so the 1-5 star review comes at ride complete", review and len(_rows(review)) == 5, ["C05"])
+    review = _out(ms, "guest", _google_review)
+    _check("Paid, so the Google Maps review button comes at ride complete - no 1-5 star rating",
+           bool(review) and not _out(ms, "guest", lambda m: m.get("list")), ["C05", "C47"])
     on_way = next((m for m in log if m.get("template") == "kn_guest_driver_on_way_v2"), None)
     closed = _out(ms, "ops", lambda m: m.get("template") == "kn_ops_trip_closed_v3")
     _check("New template wording is what is sent: driver on the way (no 'Good morning'), Anneli's trip closed (driver closed the ride)",
            bool(on_way and "Good morning" not in on_way["text"] and closed and "driver has closed the ride" in closed["text"]), ["C22"])
-    ms = _do("guest", kind="list", id="guest:rating:5", title="Excellent", context=review["wamid"]); log += ms
-    _check("Review thank-you offers 'Book a car' (no dead end)", _ids(_out(ms, "guest")) == ["book"], ["C08"])
+    _check("The ride's last message has something to tap: 'Review us on Google' opens Kanaan's Google Maps review page",
+           bool(review) and review["cta"]["label"] == "Review us on Google" and _out(log, "guest") is review, ["C08", "C47"])
     _check("No duplicate messages in this booking", _no_duplicates(log), ["C14", "C19"])
 
 
@@ -325,7 +334,7 @@ def s_between_places_pay_at_destination() -> None:
     complete = _out(ms, "driver", lambda m: "driver:complete" in _ids(m))
     _check("Paid: only now does the driver get 'Ride complete' (once)", bool(complete) and sum(1 for m in ms if "driver:complete" in _ids(m)) == 1, ["C18", "C31"])
     ms = _do("driver", kind="button", id="driver:complete", title="Ride complete", context=complete["wamid"]); log += ms
-    _check("Ride completed, review offered", _latest_trip()["status"] == "completed" and _out(ms, "guest", lambda m: m.get("list")), ["C05"])
+    _check("Ride completed, Google review offered", _latest_trip()["status"] == "completed" and _out(ms, "guest", _google_review), ["C05", "C47"])
     _check("No duplicate messages in this booking", _no_duplicates(log), ["C14", "C19"])
 
 
@@ -435,8 +444,8 @@ def s_pay_later_card() -> None:
            _latest_trip()["captured_at"] is not None and _board_method(_latest_trip()["id"]) == "card", ["C38"])
     ms = _do("driver", kind="button", id="driver:complete", title="Ride complete", context=complete["wamid"] if complete else None); log += ms
     closed = _out(ms, "ops", lambda m: m.get("template") == "kn_ops_trip_closed_v3")
-    _check("Ride complete: trip closed, review offered; Anneli's closing card says paid on the card machine",
-           _latest_trip()["status"] == "completed" and bool(_out(ms, "guest", lambda m: m.get("list")))
+    _check("Ride complete: trip closed, Google review offered; Anneli's closing card says paid on the card machine",
+           _latest_trip()["status"] == "completed" and bool(_out(ms, "guest", _google_review))
            and bool(closed and "paid by card on the driver's card machine" in closed["text"]), ["C38", "C05"])
     _check("No duplicate messages in this booking", _no_duplicates(log), ["C14", "C19"])
 
@@ -465,7 +474,7 @@ def s_pay_later_paystack() -> None:
     page, _ = _consent(link["cta"]["url"]) if link else (None, None)
     _check("The paid link cannot be paid again", bool(page and ">Agree</button>" not in page.text and "already" in page.text), ["C38"])
     ms = _do("driver", kind="button", id="driver:complete", title="Ride complete", context=_out(ms, "driver", lambda m: m["buttons"])["wamid"]); log += ms
-    _check("Ride complete: trip closed, review offered", _latest_trip()["status"] == "completed" and bool(_out(ms, "guest", lambda m: m.get("list"))), ["C38", "C05"])
+    _check("Ride complete: trip closed, Google review offered", _latest_trip()["status"] == "completed" and bool(_out(ms, "guest", _google_review)), ["C38", "C05"])
     _check("No duplicate messages in this booking", _no_duplicates(log), ["C14", "C19"])
 
 
@@ -518,8 +527,8 @@ def s_double_taps() -> None:
            and _ids(_out(log, "driver", lambda m: m["buttons"])) == ["driver:complete"], ["C14", "C23", "C31"])
     tap_complete = {"kind": "button", "id": "driver:complete", "title": "Ride complete", "context": complete["wamid"] if complete else None}
     ms = _together(("driver", tap_complete), ("driver", tap_complete)); log += ms
-    _check("'Ride complete' double-tapped: trip closed once, one review, one closed card",
-           _latest_trip()["status"] == "completed" and sum(1 for m in ms if m["role"] == "guest" and m.get("list")) == 1
+    _check("'Ride complete' double-tapped: trip closed once, one Google review card, one closed card",
+           _latest_trip()["status"] == "completed" and sum(1 for m in ms if m["role"] == "guest" and _google_review(m)) == 1
            and sum(1 for m in ms if m["role"] == "ops" and m.get("template")) == 1, ["C14", "C23"])
     ms = _do("driver", kind="button", id="driver:complete", title="Ride complete", context=complete["wamid"] if complete else None); log += ms
     _check("A later tap on the closed trip says 'already closed' (not 'guest has not confirmed the pickup')",

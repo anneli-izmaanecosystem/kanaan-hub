@@ -302,5 +302,19 @@
    "Cancel the ride"
   ],
   "until_created": "the same text and buttons go as a WhatsApp message, which reaches Anneli only within 24 hours of her last message to the number"
+ },
+ "kn_guest_google_review": {
+  "status": "PROPOSED",
+  "header": null,
+  "body": "How was your ride with {{1}} to {{2}}?\nPlease tap below to leave a review for Kanaan Guest Farm on Google Maps - it helps other guests find us.",
+  "footer": null,
+  "buttons": [
+   {
+    "type": "url",
+    "text": "Review us on Google",
+    "url": "https://search.google.com/local/writereview?placeid=ChIJ04orEBGdwh4R3tYqPDiWYks"
+   }
+  ],
+  "until_created": "the same text and the Review us on Google link button go as a WhatsApp message, which reaches the guest only within 24 hours of their last message to the number"
  }
 }

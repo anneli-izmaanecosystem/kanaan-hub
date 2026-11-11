@@ -123,7 +123,11 @@ def _render_outbound(p: dict[str, Any]) -> dict[str, Any]:
             for i, val in enumerate(params, start=1):
                 body = body.replace("{{%d}}" % i, val)
             m["text"] = "\n".join(filter(None, [f"*{t['header']}*" if t.get("header") else None, body, t.get("footer")]))
-            m["buttons"] = [{"kind": "template", "id": b, "title": b} for b in t.get("buttons", [])]
+            # A link button (type "url") opens its page; the others are quick replies.
+            m["buttons"] = [{"kind": "template", "id": b, "title": b} for b in t.get("buttons", []) if isinstance(b, str)]
+            link = next((b for b in t.get("buttons", []) if isinstance(b, dict) and b.get("type") == "url"), None)
+            if link:
+                m["cta"] = {"label": link["text"], "url": link["url"]}
             if t["status"] == "PROPOSED":
                 until = t.get("until_created") or "its approved earlier version is sent"
                 m["warn"] = (f"Template {name} is proposed - not created on Meta yet (needs your go-ahead). "
