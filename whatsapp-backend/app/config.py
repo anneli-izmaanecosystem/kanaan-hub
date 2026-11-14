@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     kanaan_ops_response_min: int = 15
     kanaan_hold_before_min: int = 60
     kanaan_driver_nudge_before_min: int = 25
+    # Where the guest's "Review us on Google" button goes once the ride is paid: Kanaan Guest
+    # Farm's write-a-review page on Google Maps (place id from its Maps listing, 2026-11-11).
+    kanaan_google_review_url: str = "https://search.google.com/local/writereview?placeid=ChIJ04orEBGdwh4R3tYqPDiWYks"
 
     # The published "Pick a day and time" WhatsApp Flow (scripts/sync_booking_flow.py prints
     # it). Empty = the guest types the day and time instead.

@@ -52,7 +52,6 @@ class STEPS:
     ops = "awaiting_ops"
     booked = "booked"
     cancel_confirm = "awaiting_cancel_confirm"
-    review_note = "awaiting_review_note"
 
 
 class BTN:
@@ -78,7 +77,6 @@ class BTN:
     quote_change = "quote:change"
     cancel_yes = "cancel:yes"
     cancel_no = "cancel:no"
-    review_skip = "review:skip"
 
 
 class TRIP_TYPE:
@@ -674,16 +672,6 @@ def handle_guest_message(phone: str, message: dict[str, Any]) -> None:
         save_conversation(phone, STEPS.ops, {}, trip_id)
         return
 
-    if step == STEPS.review_note:
-        # The note after a low rating: whatever they type, or Skip.
-        if convo.trip_id and (reply_id == BTN.review_skip or (text and not reply_id)):
-            T.guest_review_note(convo.trip_id, None if reply_id == BTN.review_skip else text)
-            save_conversation(phone, STEPS.idle, {})
-            return
-        send_buttons(to, "Type a short note about what went wrong, or tap Skip.", [(BTN.review_skip, "Skip")])
-        save_conversation(phone, STEPS.review_note, {}, convo.trip_id)
-        return
-
     if step in (STEPS.ops, STEPS.booked):
         live = T.get_trip(convo.trip_id) if convo.trip_id else None
         cancel = T.cancel_button(live) if live else None
@@ -805,12 +793,9 @@ def handle_trip_reply(phone: str, message: dict[str, Any], reply: Reply, convo: 
 
     trip = T.trip_for_reply(phone, "guest", context_id(message))
 
-    # The star rating, after the ride is complete and paid.
+    # A star from a "Rate your ride" list sent before the Google review replaced it.
     if rid.startswith("guest:rating:"):
-        rated = trip or T.last_trip(phone)
-        stars = int(rid.rsplit(":", 1)[1]) if rid.rsplit(":", 1)[1].isdigit() else 0
-        if rated and T.guest_rated(rated.id, stars):
-            save_conversation(phone, STEPS.review_note, {}, rated.id)
+        send_buttons(to, "Thank you for the rating! We hope to drive you again soon.", [T.BOOK_AGAIN])
         return True
 
     # Good / Not good on cards sent before the star rating. After the trip has closed.
