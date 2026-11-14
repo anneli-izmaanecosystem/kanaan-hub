@@ -597,6 +597,69 @@ def s_passengers() -> None:
     _check("No duplicate messages in this booking", _no_duplicates(log), ["C14", "C19"])
 
 
+def _leave_behind(trip_id: int, days: int, phone: str) -> None:
+    """Makes the guest's trip one left open `days` ago on another guest's number - as
+    KN-1023 and KN-1024 were on the live bot - and lets the guest book again."""
+    with hub_db.begin() as c:
+        c.execute(text("update trips set guest_phone = :p, scheduled_at = scheduled_at - make_interval(days => :d) where id = :t"),
+                  {"p": phone, "d": days, "t": trip_id})
+        c.execute(text("update trip_events set at = at - make_interval(days => :d) where trip_id = :t"), {"d": days, "t": trip_id})
+        c.execute(text("delete from wa_conversations where phone = :p"), {"p": _sim().GUEST})
+
+
+def _driver_to_pickup(trip_id: int) -> list[dict[str, Any]]:
+    """The driver leaves and arrives for this trip (as from its own cards)."""
+    i = _mark()
+    driver = T.get_driver(1)
+    T.driver_left(trip_id, driver)
+    T.driver_arrived(trip_id, driver)
+    return _since(i)
+
+
+def s_old_trips_left_open() -> None:
+    """The driver has a trip allocated a month ago and never closed, and one stuck at the
+    pickup for ten days (KN-1023 and KN-1024 on the live bot). At the pickup of today's
+    trip, his typed passenger count and code must reach today's trip."""
+    log: list[dict[str, Any]] = []
+
+    def booked(name: str) -> dict[str, Any]:
+        nonlocal log
+        ms = _book("to:preset:perrys", "Perry's Bridge", name=name); log += ms
+        log += _accept(ms)
+        return _latest_trip()
+
+    def guest_sees_driver(trip_id: int) -> list[dict[str, Any]]:
+        nonlocal log
+        ms = _driver_to_pickup(trip_id); log += ms
+        ms = _do("guest", kind="template", title="Yes, I can see him", context=_out(ms, "guest", lambda m: m.get("template"))["wamid"]); log += ms
+        return ms
+
+    old = booked("Madelaine Test")
+    _leave_behind(old["id"], 35, "+27000000091")
+    stuck = booked("Takaya Test")
+    guest_sees_driver(stuck["id"])
+    _leave_behind(stuck["id"], 10, "+27000000092")
+    today = booked("Ray Test")
+    code = _code(guest_sees_driver(today["id"]))
+    states = [T.get_trip(t["id"]).status for t in (old, stuck, today)]
+    _check("Set-up: the driver has a month-old allocated trip, a ten-day-old trip at the pickup, and today's trip at the pickup",
+           states == ["allocated", "driver_waiting", "driver_waiting"], ["C48"])
+    ms = _do("driver", kind="text", text="1"); log += ms
+    _check("His typed passenger count goes to today's trip - not 'Use the buttons for trip' an older one",
+           not _out(ms, "driver", lambda m: "Use the buttons for trip" in m["text"])
+           and T.passenger_count(T.get_trip(today["id"])) == 1 and T.passenger_count(T.get_trip(stuck["id"])) is None, ["C48", "C42"])
+    ms = _do("driver", kind="text", text=code or ""); log += ms
+    started = _out(ms, "driver", lambda m: "driver:started" in _ids(m))
+    _check("His typed code is checked against today's trip: 'Pickup Verified', with 'Ride started'",
+           bool(started and started["text"].startswith("Pickup Verified")) and T.pickup_verified(T.get_trip(today["id"])), ["C48", "C37"])
+    _check("The older trips are left as they were",
+           T.get_trip(old["id"]).status == "allocated" and not T.pickup_verified(T.get_trip(stuck["id"])), ["C48"])
+    ms = _do("driver", kind="button", id="driver:started", title="Ride started", context=started["wamid"] if started else None); log += ms
+    _check("'Ride started' starts today's trip", T.get_trip(today["id"]).status == "in_progress", ["C48"])
+    T.cancel_trip(today["id"], "ops", "scenario cleanup")
+    _close_leftovers()  # the two old trips, quietly - nobody to tell
+
+
 def s_passengers_cancel() -> None:
     """More than the maximum, and Anneli cancels the ride: the guest and the driver are
     told why."""
@@ -725,6 +788,7 @@ SCENARIOS: dict[str, tuple[str, Callable[[], None]]] = {
     "double_taps": ("Double taps and old buttons (KN-1012)", s_double_taps),
     "passengers": ("Passengers over the maximum: Anneli allows the ride", s_passengers),
     "passengers_cancel": ("Passengers over the maximum: Anneli cancels the ride", s_passengers_cancel),
+    "old_trips": ("Older trips left open do not take the driver's typed count and code", s_old_trips_left_open),
     "date_time": ("Date and time picker with minutes", s_date_time_picker),
 }
 

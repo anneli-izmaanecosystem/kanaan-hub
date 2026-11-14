@@ -15,7 +15,7 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Callable, Optional
 
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, case, func, select, text
 
 from app import paystack
 from app.bot import hub_db, pickup_code, wa
@@ -127,18 +127,30 @@ def driver_for(trip: Row) -> Optional[Row]:
     return get_driver(trip.driver_id) if trip.driver_id else None
 
 
+AT_PICKUP = ("driver_waiting", "driver_en_route")
+
+
 def trip_for_reply(phone: str, role: str, context_wamid: Optional[str] = None) -> Optional[Row]:
     """The trip a reply is about: the card it was tapped on, else the sender's earliest
-    live trip."""
+    live trip. A driver's typed message (the passenger count, the guest's code) is about the
+    trip he is on now: the one at the pickup with the latest activity, then a ride under
+    way - so an older trip left open, or a later one not started, never takes it."""
     linked = wa.wamid_trip(context_wamid)
     if linked:
         return get_trip(linked)
     with hub_db.begin() as c:
         if role == "guest":
             who = T.c.guest_phone == phone
+            order = [T.c.scheduled_at]
         else:
             who = T.c.driver_id.in_(select(hub_db.drivers.c.id).where(hub_db.drivers.c.phone == phone))
-        return hub_db.one(c, select(T).where(and_(T.c.status.in_(ACTIVE_STATUSES), who)).order_by(T.c.scheduled_at).limit(1))
+            E = hub_db.trip_events
+            stage = case((T.c.status.in_(AT_PICKUP), 0), (T.c.status == "in_progress", 1), else_=2)
+            last_activity = select(func.max(E.c.at)).where(E.c.trip_id == T.c.id).scalar_subquery()
+            # Among trips not yet under way (stage 2), the earliest scheduled, as before.
+            order = [stage, case((T.c.status.in_(AT_PICKUP + ("in_progress",)), last_activity)).desc().nulls_last(),
+                     T.c.scheduled_at]
+        return hub_db.one(c, select(T).where(and_(T.c.status.in_(ACTIVE_STATUSES), who)).order_by(*order).limit(1))
 
 
 def trip_for_ops_reply(context_wamid: Optional[str]) -> Optional[Row]:

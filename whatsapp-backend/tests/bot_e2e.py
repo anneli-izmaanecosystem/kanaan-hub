@@ -1767,6 +1767,55 @@ check(not out, "back outside a booking, an emoji reaction on an old message is n
 out = text(GUEST_ANY, "thanks")
 check(len(out) == 1 and buttons(out[0]) == ["book"], "and any typed message starts the booking again")
 
+
+# ── 6r. the driver's typed count and code reach the trip he is at (C48) ─────
+print("6r. older trips left open do not take the driver's typed count and code")
+G_OLD, G_STUCK, G_NOW = "+27000000031", "+27000000032", "+27000000033"
+
+
+def _backdate(trip_id, days):
+    """As if the trip and everything that happened on it were `days` ago."""
+    with hub_db.begin() as c:
+        c.execute(sql("update trips set scheduled_at = scheduled_at - make_interval(days => :d) where id = :t"), {"d": days, "t": trip_id})
+        c.execute(sql("update trip_events set at = at - make_interval(days => :d) where trip_id = :t"), {"d": days, "t": trip_id})
+
+
+# KN-1023's case: allocated a month ago, never started or closed.
+for step in (lambda: text(G_OLD, "hi"), lambda: tap(G_OLD, "book"), lambda: tap(G_OLD, "when:now"),
+             lambda: tap(G_OLD, "trip:one_way"), lambda: tap(G_OLD, "from:farm"), lambda: text(G_OLD, "hazyview"),
+             lambda: tap(G_OLD, "place:yes"), lambda: text(G_OLD, "Madelaine Test"), lambda: tap(G_OLD, "quote:confirm")):
+    step()
+t_old = trip_row()
+T.allocate_driver(t_old["id"], 1, "board")
+_backdate(t_old["id"], 35)
+# KN-1024's case: the guest could see the driver ten days ago; the ride was never started.
+t_stuck = arrived_trip(G_STUCK)
+template_tap(G_STUCK, "Yes, I can see him")
+_backdate(t_stuck["id"], 10)
+# KN-1025's case: the trip the driver is at now.
+t_now = arrived_trip(G_NOW)
+template_tap(G_NOW, "Yes, I can see him")
+check([trip_row(r)["status"] for r in (t_old["ref"], t_stuck["ref"], t_now["ref"])] == ["allocated", "driver_waiting", "driver_waiting"]
+      and trip_row(t_old["ref"])["scheduled_at"] < trip_row(t_stuck["ref"])["scheduled_at"] < trip_row(t_now["ref"])["scheduled_at"],
+      "the driver has an old allocated trip, an old trip at the pickup, and the trip he is at now")
+
+out = text(DRIVER, "1")
+mine = [m for m in out if to(m) == DRIVER]
+check(not any("Use the buttons for trip" in body_of(m) for m in mine) and T.passenger_count(T.get_trip(t_now["id"])) == 1
+      and T.passenger_count(T.get_trip(t_stuck["id"])) is None,
+      "his typed passenger count goes to the trip he is at now - not 'Use the buttons for trip' an older one")
+out = text(DRIVER, code_for(G_NOW))
+mine = [m for m in out if to(m) == DRIVER]
+check(any(buttons(m) == ["driver:started"] and body_of(m).startswith("Pickup Verified") for m in mine)
+      and T.pickup_verified(T.get_trip(t_now["id"])),
+      "his typed code is checked against that trip: Pickup Verified, with Ride started")
+check(trip_row(t_old["ref"])["status"] == "allocated" and not T.pickup_verified(T.get_trip(t_stuck["id"])),
+      "the older trips are left as they were")
+out = tap(DRIVER, "driver:started", "Ride started")
+check(trip_row(t_now["ref"])["status"] == "in_progress", "Ride started starts the trip he is at")
+for t_ in (t_old, t_stuck, t_now):
+    T.cancel_trip(t_["id"], "ops", "test cleanup")
+
 unexpected = [r for r in bot_errors.records if "Template name does not exist" not in r.getMessage()]
 for r in unexpected:
     print(f"  bot logged an error: {r.name}: {r.getMessage()}" + (f" ({r.exc_info[1]!r})" if r.exc_info else ""))
