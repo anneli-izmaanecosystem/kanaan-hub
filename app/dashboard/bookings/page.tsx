@@ -19,6 +19,7 @@ type Booking = {
     status: string; adults: number; totalAmount: string; balanceDue: string; depositPaid: string
     paymentMethod: string | null; source: string | null; sourceOther: string | null
     invoiceNumber: string | null; payDate: string | null
+    notes: string | null
   }
   room: Room       // primary room — kept for legacy display
   rooms: Room[]    // all rooms occupied by this booking
@@ -521,11 +522,11 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
       // some regional Excel/Sheets configurations (common in ZA/EU locales) treat
       // semicolon as the CSV delimiter, splitting an unquoted multi-room field
       // across several columns instead of keeping it as one.
-      return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+      return /[",;\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
     }
     const headers = [
       'Guest', 'Room(s)', 'Check-in', 'Check-out', 'Status', 'Source',
-      'Payment Method', 'Invoice #', 'Pay Date', 'Total Amount', 'Amount Paid', 'Balance Due',
+      'Payment Method', 'Invoice #', 'Pay Date', 'Total Amount', 'Amount Paid', 'Balance Due', 'Notes',
     ]
     const rows = filtered.map(({ booking, rooms: bookingRooms }) => [
       booking.guestName,
@@ -540,6 +541,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
       booking.totalAmount,
       booking.depositPaid,
       booking.balanceDue,
+      booking.notes,
     ])
     const csv = [headers, ...rows].map(row => row.map(esc).join(',')).join('\r\n')
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }) // BOM so Excel reads UTF-8 correctly
