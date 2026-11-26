@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { db, payrollRuns, payrollEntries, leaveBalances, workers } from '@/lib/db'
 import { eq, and } from 'drizzle-orm'
+import { writeLeaveForRun } from '@/lib/leave'
+import { missingLoanInstalments } from '@/lib/loans'
 
 export async function POST(
   req: NextRequest,
@@ -48,6 +50,18 @@ export async function POST(
     }
   }
 
+  // Loan instalments are added when a worker's pay is recalculated. A worker whose pay
+  // hasn't been recalculated since a loan was issued (or changed) would be paid without
+  // the deduction — not overridable with force, since the numbers would be wrong.
+  const loanGaps = await missingLoanInstalments(id)
+  if (loanGaps.length > 0) {
+    const names = entries.filter(({ worker }) => loanGaps.includes(worker.id)).map(({ worker }) => worker.name).join(', ')
+    return NextResponse.json(
+      { error: `Loan repayments are not on this run yet for: ${names}. Click "Recalculate All", check the payslips, then finalise.`, code: 'loans' },
+      { status: 409 },
+    )
+  }
+
   const year = new Date(run.periodEnd).getFullYear()
 
   // Update leave balances for employees only
@@ -77,6 +91,9 @@ export async function POST(
       })
     }
   }
+
+  // Annual leave ledger: this run's earned/taken per employee (lib/leave.ts)
+  await writeLeaveForRun(id)
 
   const [updated] = await db
     .update(payrollRuns)

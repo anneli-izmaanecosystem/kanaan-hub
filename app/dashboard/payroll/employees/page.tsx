@@ -12,6 +12,7 @@ type Worker = {
     dailyRate: string | null; floorSalary: string | null; saturdayRate: string | null
     bankName: string | null; bankAccount: string | null; active: boolean
     startDate: string | null; notes: string | null
+    leaveMethod: string | null; leaveStartDate: string | null; hoursPerLeaveDay: string | null
   }
   entity: Entity
 }
@@ -28,6 +29,7 @@ const blank = {
   hourlyRate: '', stdHoursPerDay: '6.5',
   dailyRate: '', floorSalary: '', saturdayRate: '',
   department: '', position: '', startDate: '', notes: '',
+  leaveMethod: '', leaveStartDate: '', hoursPerLeaveDay: '8',
 }
 
 export default function WorkersPage() {
@@ -67,6 +69,8 @@ export default function WorkersPage() {
       dailyRate: w.dailyRate ?? '', floorSalary: w.floorSalary ?? '', saturdayRate: w.saturdayRate ?? '',
       department: w.department ?? '', position: w.position ?? '',
       startDate: w.startDate ?? '', notes: w.notes ?? '',
+      leaveMethod: w.leaveMethod ?? '', leaveStartDate: w.leaveStartDate ?? '',
+      hoursPerLeaveDay: w.hoursPerLeaveDay ?? '8',
     })
     setError(''); setShowForm(true)
   }
@@ -276,6 +280,29 @@ export default function WorkersPage() {
                     <div>
                       <label className={lbl}>Start Date</label>
                       <input type="date" className={inp} value={form.startDate} onChange={e => s('startDate', e.target.value)} />
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-gray-200 p-4 space-y-3">
+                    <p className="text-xs font-semibold text-gray-700 uppercase tracking-wide">Annual Leave</p>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className={lbl}>Accrual method</label>
+                        <select className={inp} value={form.leaveMethod} onChange={e => s('leaveMethod', e.target.value)}>
+                          <option value="">Not tracked</option>
+                          <option value="hours">Hours (1 per 17 hrs worked)</option>
+                          <option value="days">Days (1.25 per month)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className={lbl}>Leave start date</label>
+                        <input type="date" className={inp} value={form.leaveStartDate}
+                          onChange={e => s('leaveStartDate', e.target.value)} />
+                      </div>
+                      <div>
+                        <label className={lbl}>Hours per leave day</label>
+                        <input type="number" step="0.5" className={inp} value={form.hoursPerLeaveDay}
+                          onChange={e => s('hoursPerLeaveDay', e.target.value)} />
+                      </div>
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">

@@ -114,6 +114,8 @@ export interface WorkerForPayroll {
   // floor (Alpheus)
   floorSalary?:  string | null
   saturdayRate?: string | null
+  // paid annual leave — hours one leave day is worth (hourly workers)
+  hoursPerLeaveDay?: string | null
 }
 
 export interface EntryInput {
@@ -135,6 +137,7 @@ export interface EntryInput {
   salaryAdvance:   number
   shopDeductions:  number
   otherDeductions: number
+  loanDeduction:   number   // Σ this run's staff-loan repayments (lib/loans.ts)
   // leave tracking
   annualLeaveDaysTaken: number
   sickLeaveDaysTaken:   number
@@ -145,6 +148,7 @@ export interface PayrollResult {
   saturdayPay:    number
   sundayPay:      number
   phPay:          number
+  leavePay:       number
   grossPay:       number
   uifEmployee:    number
   uifEmployer:    number
@@ -190,13 +194,25 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     saturdayPay = entry.saturdayDays * satR
   }
 
-  const grossPay = basicPay + saturdayPay + sundayPay + phPay + entry.bonus + entry.otherAdditions
+  // Paid annual leave (BCEA s21): normal pay for the leave taken. Employees only; the
+  // floor salary already covers a floor worker's leave days.
+  let leavePay = 0
+  if (isEmployee && entry.annualLeaveDaysTaken > 0) {
+    if (worker.payStructure === 'hourly') {
+      const leaveHrs = parseFloat(worker.hoursPerLeaveDay ?? '') || parseFloat(worker.stdHoursPerDay ?? '') || 8
+      leavePay = entry.annualLeaveDaysTaken * leaveHrs * parseFloat(worker.hourlyRate ?? '0')
+    } else if (worker.payStructure === 'daily') {
+      leavePay = entry.annualLeaveDaysTaken * parseFloat(worker.dailyRate ?? '0')
+    }
+  }
+
+  const grossPay = basicPay + saturdayPay + sundayPay + phPay + leavePay + entry.bonus + entry.otherAdditions
 
   // UIF: employees only, 1% each side, capped
   const uifEmployee = isEmployee ? Math.min(grossPay * UIF_RATE, UIF_CAP) : 0
   const uifEmployer = isEmployee ? Math.min(grossPay * UIF_RATE, UIF_CAP) : 0
 
-  const netPay = grossPay - uifEmployee - entry.salaryAdvance - entry.shopDeductions - entry.otherDeductions
+  const netPay = grossPay - uifEmployee - entry.salaryAdvance - entry.shopDeductions - entry.otherDeductions - entry.loanDeduction
 
   // NMW guard (hourly workers only)
   const effectiveHourly = worker.payStructure === 'hourly'
@@ -212,6 +228,7 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     saturdayPay:         round2(saturdayPay),
     sundayPay:           round2(sundayPay),
     phPay:               round2(phPay),
+    leavePay:            round2(leavePay),
     grossPay:            round2(grossPay),
     uifEmployee:         round2(uifEmployee),
     uifEmployer:         round2(uifEmployer),
@@ -237,6 +254,7 @@ export function defaultEntry(): EntryInput {
     salaryAdvance:        0,
     shopDeductions:       0,
     otherDeductions:      0,
+    loanDeduction:        0,
     annualLeaveDaysTaken: 0,
     sickLeaveDaysTaken:   0,
   }

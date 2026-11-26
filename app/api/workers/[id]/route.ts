@@ -34,6 +34,12 @@ export async function PATCH(
         startDate:      n(body.startDate),
         active:         body.active ?? true,
         notes:          n(body.notes),
+        // Leave settings — only touched when the form sends them
+        ...(body.leaveMethod !== undefined
+          ? { leaveMethod: body.leaveMethod === 'hours' || body.leaveMethod === 'days' ? body.leaveMethod : null }
+          : {}),
+        ...(body.leaveStartDate !== undefined ? { leaveStartDate: n(body.leaveStartDate) } : {}),
+        ...(n(body.hoursPerLeaveDay) ? { hoursPerLeaveDay: n(body.hoursPerLeaveDay)! } : {}),
       })
       .where(eq(workers.id, parseInt(id)))
       .returning()

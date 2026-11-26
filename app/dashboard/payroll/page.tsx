@@ -4,7 +4,7 @@ import { db, payrollRuns, payrollEntries, entities } from '@/lib/db'
 import { desc, eq, sum } from 'drizzle-orm'
 import Link from 'next/link'
 import { fmt, fmtDate } from '@/lib/utils'
-import { Plus, Users, FileText, FileCheck2 } from 'lucide-react'
+import { Plus, Users, FileText, FileCheck2, CalendarDays, HandCoins } from 'lucide-react'
 
 const ENTITY_COLOURS: Record<string, string> = {
   kanaan:             'bg-blue-100 text-blue-800',
@@ -39,6 +39,14 @@ export default async function PayrollPage() {
           <Link href="/dashboard/payroll/coida-summary"
             className="flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
             <FileCheck2 size={15} /> COIDA Summary
+          </Link>
+          <Link href="/dashboard/payroll/leave"
+            className="flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
+            <CalendarDays size={15} /> Leave
+          </Link>
+          <Link href="/dashboard/payroll/loans"
+            className="flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
+            <HandCoins size={15} /> Loans
           </Link>
           <Link href="/dashboard/payroll/employees"
             className="flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">

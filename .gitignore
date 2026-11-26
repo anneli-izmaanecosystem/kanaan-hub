@@ -51,3 +51,6 @@ env.vercel
 env.vercel.prod
 
 .claude/settings.local.json
+
+# Staff data used by one-off import scripts (repo is public)
+scripts/data/

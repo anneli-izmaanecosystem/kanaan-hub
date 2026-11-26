@@ -1,6 +1,7 @@
 import { db, payrollRuns, payrollEntries, workers, attendanceDays, advances, publicHolidays } from '@/lib/db'
 import { eq, and, between } from 'drizzle-orm'
 import { calculatePayroll, defaultEntry, round2, ALPHEUS_MIN_MONTHLY, ALPHEUS_FLOOR_MIN_DAYS } from '@/lib/payroll'
+import { syncLoanDeductions } from '@/lib/loans'
 
 export type RecalcResult =
   | { ok: true; grossPay: number; netPay: number }
@@ -66,6 +67,8 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
   ei.bonus           = parseFloat(entry.bonus           ?? '0')
   ei.otherAdditions  = parseFloat(entry.otherAdditions  ?? '0')
   ei.otherDeductions = parseFloat(entry.otherDeductions ?? '0')
+  // Staff loan instalments due on this run — adds any missing repayment rows first
+  ei.loanDeduction   = await syncLoanDeductions(rid, wid)
   // Shop deductions and advances: rebuilt from advances table below.
   // If no advances rows exist for a given type, preserve the existing entry value
   // so manually-entered amounts survive a recalculate.
@@ -160,8 +163,9 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
     const weekdayEarned  = round2(fuelWeekdays.reduce((s, d)  => s + parseFloat(String(d.calculatedAmount ?? '0')), 0))
     const saturdayEarned = round2(fuelSaturdays.reduce((s, d) => s + parseFloat(String(d.calculatedAmount ?? '0')), 0))
 
-    // Floor applies to weekday portion only if effective days >= 20
-    const effectiveDays  = fuelWeekdays.length + fuelSaturdays.length
+    // Floor applies to weekday portion only if effective days >= 20. Paid annual leave
+    // days count as days worked (BCEA s21), so taking leave can't cost him the floor.
+    const effectiveDays  = fuelWeekdays.length + fuelSaturdays.length + ei.annualLeaveDaysTaken
     const floorApplied   = effectiveDays >= ALPHEUS_FLOOR_MIN_DAYS && weekdayEarned < ALPHEUS_MIN_MONTHLY
     const weekdayGross   = floorApplied ? ALPHEUS_MIN_MONTHLY : weekdayEarned
     const grossOverride  = round2(weekdayGross + saturdayEarned)
@@ -171,7 +175,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
 
     const uifEmployee = worker.workerType === 'employee' ? Math.min(grossOverride * 0.01, 177.12) : 0
     const uifEmployer = uifEmployee
-    const totalDeds   = ei.salaryAdvance + ei.shopDeductions + ei.otherDeductions + uifEmployee
+    const totalDeds   = ei.salaryAdvance + ei.shopDeductions + ei.otherDeductions + ei.loanDeduction + uifEmployee
     const netPay      = round2(grossOverride - totalDeds)
 
     await db
@@ -182,8 +186,10 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
         salaryAdvance:        String(ei.salaryAdvance),
         shopDeductions:       String(ei.shopDeductions),
         otherDeductions:      String(ei.otherDeductions),
+        loanDeduction:        String(ei.loanDeduction),
         annualLeaveDaysTaken: String(ei.annualLeaveDaysTaken),
         sickLeaveDaysTaken:   String(ei.sickLeaveDaysTaken),
+        leavePay:             '0',
         basicPay:             String(weekdayGross),
         saturdayPay:          String(saturdayPay),
         phPay:                '0',
@@ -213,8 +219,10 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       salaryAdvance:        String(ei.salaryAdvance),
       shopDeductions:       String(ei.shopDeductions),
       otherDeductions:      String(ei.otherDeductions),
+      loanDeduction:        String(ei.loanDeduction),
       annualLeaveDaysTaken: String(ei.annualLeaveDaysTaken),
       sickLeaveDaysTaken:   String(ei.sickLeaveDaysTaken),
+      leavePay:             String(calc.leavePay),
       basicPay:             String(calc.basicPay),
       saturdayPay:          String(calc.saturdayPay),
       sundayPay:            String(calc.sundayPay),

@@ -3,6 +3,7 @@ import { auth } from '@/lib/auth'
 import { db, payrollRuns, payrollEntries, workers, attendanceDays, publicHolidays } from '@/lib/db'
 import { eq, and, between } from 'drizzle-orm'
 import { defaultEntry, calculatePayroll } from '@/lib/payroll'
+import { removeRunRepayments, refreshEntryLoanDeduction } from '@/lib/loans'
 
 // GET — run + all entries with worker info
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ runId: string }> }) {
@@ -58,6 +59,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ run
 
   for (const cfg of body.workerConfigs) {
     if (cfg.remove) {
+      await removeRunRepayments(runId, cfg.workerId)
       await db.delete(payrollEntries).where(eq(payrollEntries.id, cfg.entryId))
       await db.delete(attendanceDays)
         .where(and(eq(attendanceDays.runId, runId), eq(attendanceDays.workerId, cfg.workerId)))
@@ -131,6 +133,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ run
         uifEmployee: String(calc.uifEmployee), uifEmployer: String(calc.uifEmployer),
         usesTimesheet: true, defaultsApplied: false,
       })
+      await refreshEntryLoanDeduction(runId, wId)
     }
   }
 

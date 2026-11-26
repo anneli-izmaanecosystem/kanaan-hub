@@ -49,6 +49,8 @@ export async function PATCH(
       salaryAdvance:        p('salaryAdvance',        '0'),
       shopDeductions:       p('shopDeductions',       '0'),
       otherDeductions:      p('otherDeductions',      '0'),
+      // Loan instalments are set from the loan, never from this form (lib/loans.ts)
+      loanDeduction:        parseFloat(entry.loanDeduction ?? '0'),
       annualLeaveDaysTaken: p('annualLeaveDaysTaken', '0'),
       sickLeaveDaysTaken:   p('sickLeaveDaysTaken',   '0'),
     }
@@ -72,6 +74,7 @@ export async function PATCH(
         otherDeductions:      String(entryInput.otherDeductions),
         annualLeaveDaysTaken: String(entryInput.annualLeaveDaysTaken),
         sickLeaveDaysTaken:   String(entryInput.sickLeaveDaysTaken),
+        leavePay:             String(calc.leavePay),
         basicPay:             String(calc.basicPay),
         saturdayPay:          String(calc.saturdayPay),
         sundayPay:            String(calc.sundayPay),

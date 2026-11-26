@@ -33,6 +33,7 @@ export async function POST(req: NextRequest) {
       dailyRate,
       floorSalary, saturdayRate,
       department, position, startDate, notes,
+      leaveMethod, leaveStartDate, hoursPerLeaveDay,
     } = body
 
     if (!entityId || !name || !workerType || !payStructure)
@@ -62,6 +63,9 @@ export async function POST(req: NextRequest) {
       position:       n(position),
       startDate:      n(startDate),
       notes:          n(notes),
+      leaveMethod:    leaveMethod === 'hours' || leaveMethod === 'days' ? leaveMethod : null,
+      leaveStartDate: n(leaveStartDate),
+      ...(n(hoursPerLeaveDay) ? { hoursPerLeaveDay: n(hoursPerLeaveDay)! } : {}),
     }).returning()
 
     return NextResponse.json(worker, { status: 201 })

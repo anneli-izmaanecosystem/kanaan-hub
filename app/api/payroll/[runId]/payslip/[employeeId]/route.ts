@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { db, payrollRuns, payrollEntries, workers, entities } from '@/lib/db'
 import { eq, and } from 'drizzle-orm'
+import { leaveForPayslip } from '@/lib/leave'
+import { loanLinesForPayslip } from '@/lib/loans'
 
 // Route keeps [employeeId] segment name for URL compat — it now means workerId
 export async function GET(
@@ -32,10 +34,17 @@ export async function GET(
 
   if (!row) return NextResponse.json({ error: 'Entry not found' }, { status: 404 })
 
+  const [leave, loans] = await Promise.all([
+    leaveForPayslip(row.worker.id, run.run),
+    loanLinesForPayslip(run.run.id, row.worker.id),
+  ])
+
   return NextResponse.json({
     run:    run.run,
     entity: run.entity,
     worker: row.worker,
     entry:  row.entry,
+    leave,
+    loans,
   })
 }

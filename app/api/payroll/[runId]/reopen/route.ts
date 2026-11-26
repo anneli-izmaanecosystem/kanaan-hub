@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
 import { db, payrollRuns, payrollEntries, leaveBalances, workers } from '@/lib/db'
 import { eq, and } from 'drizzle-orm'
+import { removeLeaveForRun } from '@/lib/leave'
 
 // Reopen a finalised run for corrections. Finalising added each employee's leave taken
 // to leave_balances, and finalising again will add it again — so reverse it here first.
@@ -45,6 +46,10 @@ export async function POST(
       sickDaysTaken:   String(Math.max(0, parseFloat(existing.sickDaysTaken)   - sickTaken)),
     }).where(eq(leaveBalances.id, existing.id))
   }
+
+  // Leave ledger rows for this run are rewritten when it is finalised again.
+  // Loan repayment rows stay: they are the run's payslip lines and can be edited again.
+  await removeLeaveForRun(id)
 
   const [updated] = await db
     .update(payrollRuns)

@@ -140,6 +140,13 @@ export const workers = pgTable('workers', {
   startDate:  date('start_date'),
   active:     boolean('active').notNull().default(true),
   notes:      text('notes'),
+
+  // Annual leave (employees only) — see lib/leave.ts.
+  // 'hours': 1 hr leave per 17 hrs worked (BCEA s20(2)(c)); 'days': 1.25 days per month.
+  // null = no leave accrual tracked for this worker.
+  leaveMethod:      text('leave_method'),
+  leaveStartDate:   date('leave_start_date'),
+  hoursPerLeaveDay: numeric('hours_per_leave_day', { precision: 4, scale: 2 }).notNull().default('8'),
 })
 
 // ── Worker aliases (WhatsApp informal name variants) ──────────────────────────
@@ -246,6 +253,8 @@ export const payrollEntries = pgTable('payroll_entries', {
   uifEmployee:    numeric('uif_employee',    { precision: 10, scale: 2 }).notNull().default('0'),
   uifEmployer:    numeric('uif_employer',    { precision: 10, scale: 2 }).notNull().default('0'),
   otherDeductions:numeric('other_deductions',{ precision: 10, scale: 2 }).notNull().default('0'),
+  // Sum of this run's loan_repayments for the worker — see lib/loans.ts
+  loanDeduction:  numeric('loan_deduction',  { precision: 10, scale: 2 }).notNull().default('0'),
 
   // totals
   grossPay: numeric('gross_pay', { precision: 10, scale: 2 }).notNull().default('0'),
@@ -254,6 +263,8 @@ export const payrollEntries = pgTable('payroll_entries', {
   // leave (employees only)
   annualLeaveDaysTaken: numeric('annual_leave_days_taken', { precision: 4, scale: 1 }).notNull().default('0'),
   sickLeaveDaysTaken:   numeric('sick_leave_days_taken',   { precision: 4, scale: 1 }).notNull().default('0'),
+  // Paid annual leave (BCEA s21): normal pay for the leave hours/days taken
+  leavePay:             numeric('leave_pay', { precision: 10, scale: 2 }).notNull().default('0'),
 
   // contractor invoice fields
   contractorInvoiceNo:   text('contractor_invoice_no'),
@@ -436,6 +447,50 @@ export const leaveBalances = pgTable('leave_balances', {
   sickDaysTaken:     numeric('sick_days_taken',     { precision: 5, scale: 2 }).notNull().default('0'),
   toilHours:         numeric('toil_hours',           { precision: 6, scale: 2 }).notNull().default('0'),
 })
+
+// ── Annual leave ledger (one row per worker per month; replaces the Excel calculator) ──
+// Rows with runId are written when that payroll run is finalised and removed when it is
+// reopened. Rows without runId are history imported from the Excel calculator (to
+// 30/09/2026) or manual entries (leave taken outside payroll, adjustments).
+export const leaveLedger = pgTable('leave_ledger', {
+  id:          serial('id').primaryKey(),
+  workerId:    integer('worker_id').notNull().references(() => workers.id),
+  runId:       integer('run_id').references(() => payrollRuns.id),
+  month:       date('month').notNull(),            // first day of the payroll month
+  source:      text('source'),                     // 'Run #29', 'Bank (est.)', 'Manual'
+  hoursWorked: numeric('hours_worked', { precision: 7, scale: 2 }),
+  earned:      numeric('earned', { precision: 9, scale: 4 }).notNull().default('0'),
+  taken:       numeric('taken',  { precision: 9, scale: 4 }).notNull().default('0'),
+  unit:        text('unit').notNull(),             // 'hrs' | 'days'
+  status:      text('status').notNull().default('actual'), // 'actual' | 'estimate'
+  note:        text('note'),
+  createdAt:   timestamp('created_at').notNull().defaultNow(),
+}, t => [unique('leave_ledger_worker_run_unique').on(t.workerId, t.runId)])
+
+// ── Staff loans with a repayment plan ────────────────────────────────────────
+// Balance = amount − Σ loan_repayments. A repayment with runId is the loan line on that
+// run's payslip (payroll_entries.loanDeduction); one without runId was paid back directly.
+export const staffLoans = pgTable('staff_loans', {
+  id:                 serial('id').primaryKey(),
+  workerId:           integer('worker_id').notNull().references(() => workers.id),
+  issuedDate:         date('issued_date').notNull(),
+  amount:             numeric('amount',     { precision: 10, scale: 2 }).notNull(),
+  instalment:         numeric('instalment', { precision: 10, scale: 2 }).notNull(),
+  firstDeductionDate: date('first_deduction_date').notNull(), // first run ending on/after this deducts
+  reason:             text('reason'),
+  status:             text('status').notNull().default('active'), // 'active' | 'cancelled'
+  createdAt:          timestamp('created_at').notNull().defaultNow(),
+})
+
+export const loanRepayments = pgTable('loan_repayments', {
+  id:        serial('id').primaryKey(),
+  loanId:    integer('loan_id').notNull().references(() => staffLoans.id, { onDelete: 'cascade' }),
+  runId:     integer('run_id').references(() => payrollRuns.id),
+  date:      date('date').notNull(),
+  amount:    numeric('amount', { precision: 10, scale: 2 }).notNull(),
+  note:      text('note'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+}, t => [unique('loan_repayments_loan_run_unique').on(t.loanId, t.runId)])
 
 // ── Invoice photo inbox (mobile: field capture of paper invoices) ────────────
 export const invoiceUploadStatusEnum = pgEnum('invoice_upload_status', ['pending', 'processed'])

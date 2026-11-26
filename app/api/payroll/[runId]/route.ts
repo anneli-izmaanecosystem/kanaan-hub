@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
-import { db, payrollRuns, payrollEntries, workers, attendanceDays, advances, entities } from '@/lib/db'
+import { db, payrollRuns, payrollEntries, workers, attendanceDays, advances, entities, loanRepayments, leaveLedger } from '@/lib/db'
 import { eq } from 'drizzle-orm'
 
 export async function GET(
@@ -49,6 +49,9 @@ export async function DELETE(
   if (!run) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (run.status === 'finalised') return NextResponse.json({ error: 'Cannot delete a finalised run' }, { status: 403 })
 
+  // Loan instalments on this run go back onto the loan balance
+  await db.delete(loanRepayments).where(eq(loanRepayments.runId, id))
+  await db.delete(leaveLedger).where(eq(leaveLedger.runId, id))
   await db.delete(advances).where(eq(advances.runId, id))
   await db.delete(attendanceDays).where(eq(attendanceDays.runId, id))
   await db.delete(payrollEntries).where(eq(payrollEntries.runId, id))

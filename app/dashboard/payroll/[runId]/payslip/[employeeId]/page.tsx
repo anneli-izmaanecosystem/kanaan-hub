@@ -21,7 +21,7 @@ type Entry = {
   daysWorked: string; saturdayDays: string; sundayDays: string
   basicPay: string; saturdayPay: string; sundayPay: string; phPay: string
   bonus: string; otherAdditions: string
-  salaryAdvance: string; shopDeductions: string
+  salaryAdvance: string; shopDeductions: string; loanDeduction: string; leavePay: string
   uifEmployee: string; uifEmployer: string; otherDeductions: string
   grossPay: string; netPay: string
   annualLeaveDaysTaken: string; sickLeaveDaysTaken: string
@@ -29,7 +29,15 @@ type Entry = {
   notes: string | null
   tlbReconSummary: string | null
 }
-type Run = { periodStart: string; periodEnd: string }
+type Run = { periodStart: string; periodEnd: string; status: string }
+type Leave = {
+  method: 'hours' | 'days'; unit: 'hrs' | 'days'
+  earnedThisPeriod: number; takenThisPeriod: number
+  balance: number; balanceDays: number; hoursPerLeaveDay: number; projected: boolean
+} | null
+type LoanLine = { loanId: number; reason: string | null; amount: number; loanAmount: number; balanceAfter: number }
+
+const n2 = (v: number) => v.toLocaleString('en-ZA', { maximumFractionDigits: 2 })
 
 function r(n: string | number | null | undefined) {
   return fmt(parseFloat(String(n ?? '0')))
@@ -48,7 +56,7 @@ function Row({ label, value, red }: { label: string; value: string | number; red
 
 export default function PayslipPage() {
   const { runId, employeeId } = useParams<{ runId: string; employeeId: string }>()
-  const [data,    setData]    = useState<{ run: Run; entity: Entity; worker: Worker; entry: Entry } | null>(null)
+  const [data,    setData]    = useState<{ run: Run; entity: Entity; worker: Worker; entry: Entry; leave: Leave; loans: LoanLine[] } | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -60,12 +68,12 @@ export default function PayslipPage() {
   if (loading) return <div className="p-8 text-sm text-gray-400">Loading…</div>
   if (!data)   return <div className="p-8 text-sm text-red-500">Not found.</div>
 
-  const { run, entity, worker, entry } = data
+  const { run, entity, worker, entry, leave, loans = [] } = data
   const isContractor = worker.workerType === 'contractor'
   // Fuel-log day-rate worker (Alpheus): tlbReconSummary is set during import
   const isFuelLog = worker.payStructure === 'floor' && !!entry.tlbReconSummary
 
-  const hasDeductions = [entry.salaryAdvance, entry.shopDeductions, entry.uifEmployee, entry.otherDeductions]
+  const hasDeductions = [entry.salaryAdvance, entry.shopDeductions, entry.loanDeduction ?? '0', entry.uifEmployee, entry.otherDeductions]
     .some(v => parseFloat(v) > 0)
 
   return (
@@ -170,6 +178,9 @@ export default function PayslipPage() {
                 } value={entry.sundayPay} />
               )}
               {parseFloat(entry.phPay)          > 0 && <Row label="Public holiday pay (× 2.0)"  value={entry.phPay} />}
+              {parseFloat(entry.leavePay ?? '0') > 0 && (
+                <Row label={`Annual leave pay (${entry.annualLeaveDaysTaken} day${parseFloat(entry.annualLeaveDaysTaken) !== 1 ? 's' : ''})`} value={entry.leavePay} />
+              )}
               {parseFloat(entry.bonus)           > 0 && <Row label="Bonus"                       value={entry.bonus} />}
               {parseFloat(entry.otherAdditions)  > 0 && <Row label="Other additions"             value={entry.otherAdditions} />}
             </tbody>
@@ -195,6 +206,9 @@ export default function PayslipPage() {
               <tbody className="divide-y divide-gray-50">
                 {parseFloat(entry.salaryAdvance)  > 0 && <Row label="Salary advance"    value={entry.salaryAdvance}  red />}
                 {parseFloat(entry.shopDeductions) > 0 && <Row label="Shop deductions"   value={entry.shopDeductions} red />}
+                {loans.filter(l => l.amount > 0).map(l => (
+                  <Row key={l.loanId} label={`Loan repayment${l.reason ? ` — ${l.reason}` : ''}`} value={l.amount} red />
+                ))}
                 {parseFloat(entry.uifEmployee)    > 0 && <Row label="UIF (employee 1%)" value={entry.uifEmployee}    red />}
                 {parseFloat(entry.otherDeductions)> 0 && <Row label="Other deductions"  value={entry.otherDeductions}red />}
               </tbody>
@@ -221,14 +235,43 @@ export default function PayslipPage() {
           </div>
         )}
 
-        {/* Leave */}
-        {!isContractor && (parseFloat(entry.annualLeaveDaysTaken) > 0 || parseFloat(entry.sickLeaveDaysTaken) > 0) && (
+        {/* Loan balances */}
+        {loans.length > 0 && (
           <div className="px-8 py-4 border-t border-gray-100">
-            <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">Leave this period</p>
-            <div className="flex gap-6 text-sm text-gray-600">
-              {parseFloat(entry.annualLeaveDaysTaken) > 0 && <span>Annual leave: {entry.annualLeaveDaysTaken} day(s)</span>}
+            <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">Staff loan</p>
+            <div className="space-y-1 text-sm text-gray-600">
+              {loans.map(l => (
+                <div key={l.loanId} className="flex justify-between">
+                  <span>{l.reason ?? 'Loan'} ({r(l.loanAmount)})</span>
+                  <span>Balance after this payslip: <span className="font-semibold text-gray-900">{r(l.balanceAfter)}</span></span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Leave */}
+        {!isContractor && (leave || parseFloat(entry.annualLeaveDaysTaken) > 0 || parseFloat(entry.sickLeaveDaysTaken) > 0) && (
+          <div className="px-8 py-4 border-t border-gray-100">
+            <p className="text-xs font-semibold uppercase tracking-widest text-gray-400 mb-2">Leave</p>
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-gray-600">
+              {leave && <span>Annual leave earned: {n2(leave.earnedThisPeriod)} {leave.unit}</span>}
+              {parseFloat(entry.annualLeaveDaysTaken) > 0 && <span>Annual leave taken: {entry.annualLeaveDaysTaken} day(s)</span>}
               {parseFloat(entry.sickLeaveDaysTaken)   > 0 && <span>Sick leave: {entry.sickLeaveDaysTaken} day(s)</span>}
             </div>
+            {leave && (
+              <p className="mt-2 text-sm text-gray-700">
+                Annual leave balance:{' '}
+                <span className="font-semibold text-gray-900">
+                  {leave.unit === 'hrs'
+                    ? `${n2(leave.balance)} hrs (${n2(leave.balanceDays)} days of ${n2(leave.hoursPerLeaveDay)} hrs)`
+                    : `${n2(leave.balance)} days`}
+                </span>
+              </p>
+            )}
+            {leave?.projected && run.status !== 'finalised' && (
+              <p className="print:hidden mt-1 text-[11px] text-gray-400">Preview — recorded when the run is finalised.</p>
+            )}
           </div>
         )}
 

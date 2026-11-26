@@ -3,6 +3,7 @@ import { auth } from '@/lib/auth'
 import { db, payrollRuns, payrollEntries, workers, entities } from '@/lib/db'
 import { eq, desc } from 'drizzle-orm'
 import { calculatePayroll, defaultEntry } from '@/lib/payroll'
+import { refreshEntryLoanDeduction } from '@/lib/loans'
 
 export async function GET(_req: NextRequest) {
   const { userId } = await auth()
@@ -52,6 +53,8 @@ export async function POST(req: NextRequest) {
           }
         })
       if (entries.length > 0) await db.insert(payrollEntries).values(entries)
+      // Loan instalments due this period go straight onto the new run
+      for (const e of entries) await refreshEntryLoanDeduction(run.id, e.workerId)
     }
 
     return NextResponse.json(run, { status: 201 })

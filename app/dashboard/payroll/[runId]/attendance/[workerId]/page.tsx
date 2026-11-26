@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation'
 import Link from 'next/link'
 import { fmt, fmtDate } from '@/lib/utils'
 import { Plus, Trash2, AlertTriangle, Sun, Star, Upload, Check, X, ChevronLeft, ChevronRight, Camera } from 'lucide-react'
+import LoanPanel from './LoanPanel'
 import { round2, ALPHEUS_ONSITE_RATE, ALPHEUS_OFFSITE_RATE, ALPHEUS_MIN_MONTHLY, ALPHEUS_FLOOR_MIN_DAYS } from '@/lib/payroll'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -13,6 +14,7 @@ type Worker = {
   hourlyRate: string | null; stdHoursPerDay: string | null
   dailyRate: string | null; floorSalary: string | null; saturdayRate: string | null
   department: string | null; position: string | null
+  hoursPerLeaveDay?: string | null
 }
 type Run = { id: number; periodStart: string; periodEnd: string; status: string }
 type RunWorker = { id: number; name: string }
@@ -96,6 +98,7 @@ export default function AttendancePage() {
   const [runWorkers, setRunWorkers] = useState<RunWorker[]>([])
 
   const [entry, setEntry] = useState<Entry | null>(null)
+  const [loanTotal, setLoanTotal] = useState(0)
   const [markingSaved, setMarkingSaved] = useState(false)
 
   // Timesheet upload
@@ -375,7 +378,9 @@ export default function AttendancePage() {
       return s + amt
     }, 0)
 
-    const effectiveDays  = weekdayFuelDays.length + saturdayFuelDays.length
+    // Paid annual leave counts towards the floor threshold (same rule as payroll-sync)
+    const leaveDays      = days.filter(d => d.absent && d.absenceReason === 'annual_leave').length
+    const effectiveDays  = weekdayFuelDays.length + saturdayFuelDays.length + leaveDays
     alphFloorApplied     = effectiveDays >= ALPHEUS_FLOOR_MIN_DAYS && weekdayEarned_ < ALPHEUS_MIN_MONTHLY
     const weekdayGross   = alphFloorApplied ? ALPHEUS_MIN_MONTHLY : weekdayEarned_
     alphEarned           = weekdayEarned_  // used in Pay Summary for "earned" line
@@ -394,8 +399,17 @@ export default function AttendancePage() {
     }, 0)
   }
 
-  const grossPay = round2(attendanceGross + saturdayExtra)
-  const totalDeds = round2(totalAdvances + totalShop)
+  // Paid annual leave (BCEA s21) — same rule as calculatePayroll
+  const annualLeaveDays = worker.workerType === 'employee'
+    ? days.filter(d => d.absent && d.absenceReason === 'annual_leave'
+        && !(timesheetMode && d.source !== 'photo_timesheet')).length
+    : 0
+  const leavePayEst = worker.payStructure === 'hourly'
+    ? annualLeaveDays * (parseFloat(worker.hoursPerLeaveDay ?? '') || parseFloat(worker.stdHoursPerDay ?? '') || 8) * parseFloat(worker.hourlyRate ?? '0')
+    : worker.payStructure === 'daily' ? annualLeaveDays * parseFloat(worker.dailyRate ?? '0') : 0
+
+  const grossPay = round2(attendanceGross + saturdayExtra + leavePayEst)
+  const totalDeds = round2(totalAdvances + totalShop + loanTotal)
 
   const pendingPH = days.filter(d => d.dayType === 'public_holiday' && !d.absent && d.phDoubleConfirmed === null && worker.workerType === 'employee')
 
@@ -953,11 +967,15 @@ export default function AttendancePage() {
             {saturdayExtra > 0 && (
               <SummaryRow label="Saturday top-ups" value={fmt(saturdayExtra)} />
             )}
+            {leavePayEst > 0 && (
+              <SummaryRow label={`Annual leave pay (${annualLeaveDays} day${annualLeaveDays !== 1 ? 's' : ''})`} value={fmt(leavePayEst)} />
+            )}
             <div className="border-t border-gray-100 pt-2">
               <SummaryRow label="Gross pay" value={fmt(grossPay)} bold />
             </div>
             {totalAdvances > 0 && <SummaryRow label="Salary advances" value={`-${fmt(totalAdvances)}`} red />}
             {totalShop     > 0 && <SummaryRow label="Shop deductions" value={`-${fmt(totalShop)}`}     red />}
+            {loanTotal     > 0 && <SummaryRow label="Loan repayment"  value={`-${fmt(loanTotal)}`}     red />}
             {worker.workerType === 'employee' && (
               <SummaryRow label="UIF (1%)" value={`-${fmt(Math.min(grossPay * 0.01, 177.12))}`} red />
             )}
@@ -987,6 +1005,9 @@ export default function AttendancePage() {
               )}
             </div>
           )}
+
+          {/* Staff loans due on this run */}
+          <LoanPanel runId={runId} workerId={workerId} locked={isLocked} onTotal={setLoanTotal} />
 
           {/* Advances ledger */}
           <div className="rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden">

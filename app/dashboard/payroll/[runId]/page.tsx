@@ -13,7 +13,7 @@ type Worker = {
 }
 type Entry = {
   id: number; workerId: number; grossPay: string; netPay: string
-  salaryAdvance: string; shopDeductions: string; uifEmployee: string
+  salaryAdvance: string; shopDeductions: string; loanDeduction: string; uifEmployee: string
   uifEmployer: string; payeTaxableAmount: string | null; notes: string | null
 }
 type Run = { id: number; periodStart: string; periodEnd: string; status: string; entityId: number }
@@ -78,6 +78,9 @@ export default function PayrollRunPage() {
       )
       if (proceed) finalise(true)
       return
+    } else if (res.status === 409) {
+      const data = await res.json().catch(() => ({}))
+      alert(data.error ?? 'Loan repayments need recalculating before this run can be finalised.')
     }
     setFinalising(false)
   }
@@ -221,6 +224,7 @@ function WorkerRow({ entry, worker, runId, locked }: {
   const net      = parseFloat(entry.netPay      || '0')
   const advances = parseFloat(entry.salaryAdvance  || '0')
   const shop     = parseFloat(entry.shopDeductions || '0')
+  const loan     = parseFloat(entry.loanDeduction  || '0')
   const payeFlag  = entry.payeTaxableAmount != null && parseFloat(entry.payeTaxableAmount) * 12 > 95750
   const negNetPay = net < 0
 
@@ -244,6 +248,7 @@ function WorkerRow({ entry, worker, runId, locked }: {
           {worker.position ?? worker.department ?? worker.payStructure}
           {advances > 0 && <span className="ml-2 text-amber-600">· Advance {fmt(advances)}</span>}
           {shop > 0     && <span className="ml-2 text-amber-600">· Shop {fmt(shop)}</span>}
+          {loan > 0     && <span className="ml-2 text-amber-600">· Loan {fmt(loan)}</span>}
         </p>
       </div>
 
