@@ -470,7 +470,8 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
         return (
           booking.guestName.toLowerCase().includes(q) ||
           bookingRooms.some(r => r.name.toLowerCase().includes(q)) ||
-          sourceLabel(booking.source, booking.sourceOther).toLowerCase().includes(q)
+          sourceLabel(booking.source, booking.sourceOther).toLowerCase().includes(q) ||
+          (booking.invoiceNumber ?? '').toLowerCase().includes(q.replace(/^#/, ''))
         )
       }
       return true
@@ -565,7 +566,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
             <input
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="Search guest, room, source…"
+              placeholder="Search guest, room, source, invoice #…"
               className="pl-8 pr-8 py-1.5 text-sm border border-gray-200 rounded-lg w-56 focus:outline-none focus:ring-2 focus:ring-gray-300"
             />
             {search && (
