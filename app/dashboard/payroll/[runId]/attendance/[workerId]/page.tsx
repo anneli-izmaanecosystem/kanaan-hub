@@ -23,6 +23,7 @@ type Day = {
   date: string; dayType: string; holidayName: string | null
   id: number | null; hoursWorked: string | null; absent: boolean
   absenceReason: string | null; calculatedAmount: string | null
+  amountOverride: string | null  // typed over in the Amount cell; null = standard amount
   phDoubleConfirmed: boolean | null; source: string; note: string | null
 }
 type Advance = {
@@ -85,6 +86,12 @@ function calcAmount(worker: Worker, day: Day, phDouble: boolean): number {
   }
 
   return 0
+}
+
+// A day's amount as paid: a typed-over amount wins, then the saved/calculated one
+function dayAmt(worker: Worker, d: Day): number {
+  if (d.amountOverride !== null && d.amountOverride !== undefined) return parseFloat(d.amountOverride)
+  return d.calculatedAmount !== null ? parseFloat(d.calculatedAmount) : calcAmount(worker, d, d.phDoubleConfirmed === true)
 }
 
 // ── Main page ──────────────────────────────────────────────────────────────────
@@ -358,7 +365,7 @@ export default function AttendancePage() {
 
   // Alpheus: Saturdays already included in alphEarned (fuel log). No top-up needed.
   const saturdayExtra = worker.payStructure === 'floor' && !hasFuelDays
-    ? days.filter(d => d.dayType === 'saturday' && !d.absent).reduce((s, d) => s + parseFloat(d.calculatedAmount ?? '0'), 0)
+    ? days.filter(d => d.dayType === 'saturday' && !d.absent).reduce((s, d) => s + (d.amountOverride !== null ? parseFloat(d.amountOverride) : parseFloat(d.calculatedAmount ?? '0')), 0)
     : 0
 
   let attendanceGross: number
@@ -368,17 +375,11 @@ export default function AttendancePage() {
 
   if (worker.payStructure === 'floor' && hasFuelDays) {
     // Separate weekday and Saturday fuel days; skip zero-amount orphaned entries
-    const weekdayFuelDays  = days.filter(d => !d.absent && d.note?.startsWith('[Fuel]') && d.dayType !== 'saturday' && parseFloat(d.calculatedAmount ?? '0') > 0)
-    const saturdayFuelDays = days.filter(d => !d.absent && d.note?.startsWith('[Fuel]') && d.dayType === 'saturday' && parseFloat(d.calculatedAmount ?? '0') > 0)
+    const weekdayFuelDays  = days.filter(d => !d.absent && d.note?.startsWith('[Fuel]') && d.dayType !== 'saturday' && dayAmt(worker, d) > 0)
+    const saturdayFuelDays = days.filter(d => !d.absent && d.note?.startsWith('[Fuel]') && d.dayType === 'saturday' && dayAmt(worker, d) > 0)
 
-    const weekdayEarned_ = weekdayFuelDays.reduce((s, d) => {
-      const amt = d.calculatedAmount !== null ? parseFloat(d.calculatedAmount) : calcAmount(worker, d, false)
-      return s + amt
-    }, 0)
-    const saturdayEarned_ = saturdayFuelDays.reduce((s, d) => {
-      const amt = d.calculatedAmount !== null ? parseFloat(d.calculatedAmount) : calcAmount(worker, d, false)
-      return s + amt
-    }, 0)
+    const weekdayEarned_  = weekdayFuelDays.reduce((s, d) => s + dayAmt(worker, d), 0)
+    const saturdayEarned_ = saturdayFuelDays.reduce((s, d) => s + dayAmt(worker, d), 0)
 
     // Paid annual leave counts towards the floor threshold (same rule as payroll-sync)
     const leaveDays      = days.filter(d => d.absent && d.absenceReason === 'annual_leave').length
@@ -394,10 +395,7 @@ export default function AttendancePage() {
     attendanceGross = days.reduce((s, d) => {
       if (d.absent) return s
       if (timesheetMode && d.source !== 'photo_timesheet') return s
-      const amt = d.calculatedAmount !== null
-        ? parseFloat(d.calculatedAmount)
-        : calcAmount(worker, d, d.phDoubleConfirmed === true)
-      return s + amt
+      return s + dayAmt(worker, d)
     }, 0)
   }
 
@@ -681,7 +679,7 @@ export default function AttendancePage() {
                   <tbody className="divide-y divide-gray-50">
                     {fuelLogDays.map(day => {
                       const { type: fuelType, detail: fuelDetail } = parseFuelNote(day.note)
-                      const amount = parseFloat(day.calculatedAmount ?? '0')
+                      const amount = dayAmt(worker, day)
                       const isSat = day.dayType === 'saturday'
                       return (
                         <tr key={day.date} className={isSat ? 'bg-blue-50' : 'hover:bg-gray-50'}>
@@ -821,13 +819,15 @@ export default function AttendancePage() {
                   const isTimesheetDay = day.source === 'photo_timesheet'
                   const excludedByTimesheet = timesheetMode && day.id === null && !isTimesheetDay
 
-                  const amount = excludedByTimesheet ? 0
-                    : day.calculatedAmount !== null
+                  const amount = excludedByTimesheet ? 0 : dayAmt(worker, day)
+                  const isEdited = day.amountOverride !== null && day.amountOverride !== undefined
+                  // Amount the day would pay without a typed-over amount
+                  const stdAmount = day.calculatedAmount !== null && !isEdited
                     ? parseFloat(day.calculatedAmount)
-                    : calcAmount(worker, day, day.phDoubleConfirmed === true)
+                    : calcAmount(worker, { ...day, amountOverride: null }, day.phDoubleConfirmed === true)
 
                   return (
-                    <tr key={`${day.date}-${day.hoursWorked ?? 'null'}-${day.id ?? 0}`} className={rowCls}>
+                    <tr key={`${day.date}-${day.hoursWorked ?? 'null'}-${day.id ?? 0}-${day.amountOverride ?? ''}`} className={rowCls}>
                       <td className="px-4 py-3 font-medium text-gray-800 whitespace-nowrap">
                         {fmtDate(day.date)}
                         {isPH && (
@@ -931,7 +931,40 @@ export default function AttendancePage() {
                         {day.absent ? <span className="text-gray-300">—</span>
                           : excludedByTimesheet ? <span className="text-gray-300">—</span>
                           : isFloor && !isSat && !day.note?.startsWith('[Fuel]') ? <span className="text-gray-400 text-sm">in floor</span>
-                          : <span className={amount > 0 ? 'text-gray-800' : 'text-gray-300'}>{amount > 0 ? fmt(amount) : '—'}</span>}
+                          : isLocked ? (
+                            <span className={amount > 0 ? 'text-gray-800' : 'text-gray-300'}
+                              title={isEdited ? `Edited — standard amount ${fmt(stdAmount)}` : undefined}>
+                              {amount > 0 ? fmt(amount) : '—'}{isEdited && <span className="ml-0.5 text-amber-600">*</span>}
+                            </span>
+                          ) : (
+                            <div className="flex items-center justify-end gap-1">
+                              {isEdited && (
+                                <button type="button"
+                                  title={`Edited — click to go back to the standard ${fmt(stdAmount)}`}
+                                  onClick={() => saveDay(day, { amountOverride: null })}
+                                  className="rounded p-0.5 text-amber-500 hover:text-gray-700 hover:bg-gray-100">
+                                  <X size={12} />
+                                </button>
+                              )}
+                              <input
+                                type="number" step="0.01" min="0" inputMode="decimal"
+                                defaultValue={amount > 0 || isEdited ? amount.toFixed(2) : ''}
+                                placeholder="—"
+                                title={isEdited ? `Edited — standard amount ${fmt(stdAmount)}` : 'Type to change the amount for this day'}
+                                className={`${tableInp} w-24 text-right font-medium ${isEdited ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-transparent hover:border-gray-200'}`}
+                                onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
+                                onBlur={e => {
+                                  const raw = e.target.value.trim()
+                                  if (raw === '') { if (isEdited) saveDay(day, { amountOverride: null }); return }
+                                  const v = Math.round(parseFloat(raw) * 100) / 100
+                                  if (isNaN(v) || v < 0) { e.target.value = amount.toFixed(2); return }
+                                  if (v === Math.round(amount * 100) / 100) return
+                                  // Typing the standard amount back in clears the edit
+                                  saveDay(day, { amountOverride: Math.abs(v - stdAmount) < 0.005 ? null : String(v) })
+                                }}
+                              />
+                            </div>
+                          )}
                       </td>
 
                       {/* Note */}

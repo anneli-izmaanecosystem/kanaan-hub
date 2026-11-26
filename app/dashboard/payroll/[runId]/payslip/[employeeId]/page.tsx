@@ -21,7 +21,7 @@ type Entry = {
   ordinaryHours: string; saturdayHours: string; sundayHours: string; phHours: string
   daysWorked: string; saturdayDays: string; sundayDays: string
   basicPay: string; saturdayPay: string; sundayPay: string; phPay: string
-  bonus: string; otherAdditions: string
+  bonus: string; otherAdditions: string; dayAdjustments?: string
   salaryAdvance: string; shopDeductions: string; partDayDeductions?: string; loanDeduction: string; leavePay: string
   uifEmployee: string; uifEmployer: string; otherDeductions: string
   grossPay: string; netPay: string
@@ -190,6 +190,7 @@ export default function PayslipPage() {
               )}
               {parseFloat(entry.bonus)           > 0 && <Row label="Bonus"                       value={entry.bonus} />}
               {parseFloat(entry.otherAdditions)  > 0 && <Row label="Other additions"             value={entry.otherAdditions} />}
+              {Math.abs(parseFloat(entry.dayAdjustments ?? '0')) >= 0.01 && <Row label="Day amount adjustments" value={entry.dayAdjustments!} />}
             </tbody>
           </table>
           <div className="border-t border-gray-200 mt-3 pt-3 flex justify-between font-semibold text-sm">

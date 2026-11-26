@@ -185,6 +185,7 @@ export const attendanceDays = pgTable('attendance_days', {
   absent:            boolean('absent').notNull().default(false),
   absenceReason:     text('absence_reason'),         // 'sick' | 'annual_leave' | 'unpaid' | 'other'
   calculatedAmount:  numeric('calculated_amount',    { precision: 10, scale: 2 }),
+  amountOverride:    numeric('amount_override',      { precision: 10, scale: 2 }), // typed over on the attendance page; null = standard
   phDoubleConfirmed: boolean('ph_double_confirmed'), // null=pending, true=pay double, false=normal
   source:            dataSourceEnum('source').notNull().default('manual'),
   note:              text('note'),
@@ -252,6 +253,7 @@ export const payrollEntries = pgTable('payroll_entries', {
   shopDeductions: numeric('shop_deductions', { precision: 10, scale: 2 }).notNull().default('0'),
   // Unworked share of a part-worked day (advances rows of type 'part_day')
   partDayDeductions: numeric('part_day_deductions', { precision: 10, scale: 2 }).notNull().default('0'),
+  dayAdjustments: numeric('day_adjustments', { precision: 10, scale: 2 }).notNull().default('0'), // Σ (edited day amount − standard)
   uifEmployee:    numeric('uif_employee',    { precision: 10, scale: 2 }).notNull().default('0'),
   uifEmployer:    numeric('uif_employer',    { precision: 10, scale: 2 }).notNull().default('0'),
   otherDeductions:numeric('other_deductions',{ precision: 10, scale: 2 }).notNull().default('0'),

@@ -54,6 +54,8 @@ export async function PATCH(
       unpaidLeaveDays:      p('unpaidLeaveDays',      '0'),
       bonus:                p('bonus',                '0'),
       otherAdditions:       p('otherAdditions',       '0'),
+      // Edited day amounts come from the attendance page, not this form
+      dayAdjustments:       parseFloat(entry.dayAdjustments ?? '0'),
       salaryAdvance:        p('salaryAdvance',        '0'),
       shopDeductions:       p('shopDeductions',       '0'),
       // Part-day deductions come from the attendance page's deductions list, not this form

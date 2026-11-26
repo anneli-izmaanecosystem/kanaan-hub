@@ -1,6 +1,6 @@
 import { db, payrollRuns, payrollEntries, workers, attendanceDays, advances, publicHolidays } from '@/lib/db'
 import { eq, and, between } from 'drizzle-orm'
-import { calculatePayroll, defaultEntry, round2, ALPHEUS_MIN_MONTHLY, ALPHEUS_FLOOR_MIN_DAYS } from '@/lib/payroll'
+import { calculatePayroll, defaultEntry, round2, ALPHEUS_MIN_MONTHLY, ALPHEUS_FLOOR_MIN_DAYS, SUNDAY_MULTIPLIER, PH_MULTIPLIER, type WorkerForPayroll } from '@/lib/payroll'
 import { syncLoanDeductions } from '@/lib/loans'
 
 export type RecalcResult =
@@ -10,6 +10,41 @@ export type RecalcResult =
 // Normalise a date value that may be a Date object or ISO/YYYY-MM-DD string → YYYY-MM-DD
 const toDateStr = (v: unknown): string =>
   v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10)
+
+type SyncDay = {
+  date: string; dayType: string; absent: boolean; absenceReason: string | null;
+  hoursWorked: string | null; phDoubleConfirmed: boolean | null; hasRecord: boolean;
+  amountOverride: string | null;
+}
+
+// What calculatePayroll pays for one present day of an hourly/daily worker (0 when the
+// day isn't counted, e.g. an hourly Saturday with no hours). Mirrors the counting rules
+// in the loop below and the rates in calculatePayroll — used to turn a typed-over day
+// amount into an adjustment (override − standard).
+function standardDayAmount(worker: WorkerForPayroll, d: SyncDay): number {
+  const emp = worker.workerType === 'employee'
+  if (worker.payStructure === 'hourly') {
+    if ((d.dayType === 'saturday' || d.dayType === 'sunday') && d.hoursWorked === null) return 0
+    const rate = parseFloat(worker.hourlyRate ?? '0')
+    const hrs  = parseFloat(d.hoursWorked ?? worker.stdHoursPerDay ?? '0')
+    if (d.dayType === 'sunday')         return hrs * rate * (emp ? SUNDAY_MULTIPLIER : d.phDoubleConfirmed ? 2 : 1)
+    if (d.dayType === 'public_holiday') return d.phDoubleConfirmed ? (emp ? hrs * rate * PH_MULTIPLIER : 0) : hrs * rate
+    return hrs * rate
+  }
+  if (worker.payStructure === 'daily') {
+    if ((d.dayType === 'saturday' || d.dayType === 'sunday') && !d.hasRecord) return 0
+    const rate = parseFloat(worker.dailyRate ?? '0')
+    if (d.dayType === 'sunday')         return rate * (emp ? SUNDAY_MULTIPLIER : d.phDoubleConfirmed ? 2 : 1)
+    if (d.dayType === 'public_holiday') return d.phDoubleConfirmed ? (emp ? rate * PH_MULTIPLIER : 0) : rate
+    return rate
+  }
+  if (worker.payStructure === 'floor' && d.dayType === 'saturday') return parseFloat(worker.saturdayRate ?? '0')
+  return 0
+}
+
+// A saved day's amount as shown on the attendance page: the typed-over amount if any
+const dayAmount = (d: { amountOverride: string | null; calculatedAmount: string | null }) =>
+  parseFloat(String(d.amountOverride ?? d.calculatedAmount ?? '0'))
 
 // Recalculate a worker's payrollEntry from saved attendance + advances.
 // Single source of truth — called from both the attendance-sync route and the
@@ -34,10 +69,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
     .where(between(publicHolidays.date, run.periodStart, run.periodEnd))
   const holidayDates = new Set(holidays.map(h => toDateStr(h.date)))
 
-  const allDays: {
-    date: string; dayType: string; absent: boolean; absenceReason: string | null;
-    hoursWorked: string | null; phDoubleConfirmed: boolean | null; hasRecord: boolean;
-  }[] = []
+  const allDays: SyncDay[] = []
 
   const periodStart = toDateStr(run.periodStart)
   const periodEnd   = toDateStr(run.periodEnd)
@@ -59,6 +91,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       hoursWorked:        saved?.hoursWorked ?? null,
       phDoubleConfirmed:  saved?.phDoubleConfirmed ?? null,
       hasRecord:          !!saved,
+      amountOverride:     saved?.amountOverride ?? null,
     })
   }
 
@@ -96,6 +129,14 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
   for (const d of allDays) {
     // In timesheet mode, skip days not saved to DB — they were not on the timesheet
     if (timesheetMode && !savedDates.has(d.date)) continue
+
+    // Typed-over day amount: pay the difference from the standard amount. Floor workers'
+    // weekdays are covered by the floor and fuel-log days are summed directly below.
+    if (!d.absent && d.amountOverride !== null) {
+      const isFuelLog = savedDays.some(s => toDateStr(s.date) === d.date && typeof s.note === 'string' && s.note.startsWith('[Fuel]'))
+      if (worker.payStructure !== 'floor' || (d.dayType === 'saturday' && !isFuelLog))
+        ei.dayAdjustments += parseFloat(d.amountOverride) - standardDayAmount(worker, d)
+    }
 
     if (d.absent) {
       if (d.absenceReason === 'unpaid')       ei.unpaidLeaveDays      += 1
@@ -165,12 +206,13 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
   if (worker.payStructure === 'floor' && fuelDays.length > 0) {
     // Split fuel days into weekdays and Saturdays.
     // Exclude zero-amount days (e.g. orphaned records from deleted fuel-log entries).
-    const fuelWeekdays  = fuelDays.filter(d => new Date(toDateStr(d.date) + 'T12:00:00Z').getUTCDay() !== 6 && parseFloat(String(d.calculatedAmount ?? '0')) > 0)
-    const fuelSaturdays = fuelDays.filter(d => new Date(toDateStr(d.date) + 'T12:00:00Z').getUTCDay() === 6 && parseFloat(String(d.calculatedAmount ?? '0')) > 0)
+    const fuelWeekdays  = fuelDays.filter(d => new Date(toDateStr(d.date) + 'T12:00:00Z').getUTCDay() !== 6 && dayAmount(d) > 0)
+    const fuelSaturdays = fuelDays.filter(d => new Date(toDateStr(d.date) + 'T12:00:00Z').getUTCDay() === 6 && dayAmount(d) > 0)
 
     // Sum stored per-day amounts (set on import, correctly apportioned for partials)
-    const weekdayEarned  = round2(fuelWeekdays.reduce((s, d)  => s + parseFloat(String(d.calculatedAmount ?? '0')), 0))
-    const saturdayEarned = round2(fuelSaturdays.reduce((s, d) => s + parseFloat(String(d.calculatedAmount ?? '0')), 0))
+    // (a typed-over amount replaces the imported one)
+    const weekdayEarned  = round2(fuelWeekdays.reduce((s, d)  => s + dayAmount(d), 0))
+    const saturdayEarned = round2(fuelSaturdays.reduce((s, d) => s + dayAmount(d), 0))
 
     // Floor applies to weekday portion only if effective days >= 20. Paid annual leave
     // days count as days worked (BCEA s21), so taking leave can't cost him the floor.
@@ -203,6 +245,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
         basicPay:             String(weekdayGross),
         saturdayPay:          String(saturdayPay),
         phPay:                '0',
+        dayAdjustments:       '0',  // edited fuel-log days are already in the sums above
         grossPay:             String(grossOverride),
         uifEmployee:          String(uifEmployee),
         uifEmployer:          String(uifEmployer),
@@ -238,6 +281,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       saturdayPay:          String(calc.saturdayPay),
       sundayPay:            String(calc.sundayPay),
       phPay:                String(calc.phPay),
+      dayAdjustments:       String(round2(ei.dayAdjustments)),
       grossPay:             String(calc.grossPay),
       uifEmployee:          String(calc.uifEmployee),
       uifEmployer:          String(calc.uifEmployer),

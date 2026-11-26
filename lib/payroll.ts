@@ -93,12 +93,12 @@ const PAYE_ANNUAL_THRESHOLD = 95750  // 2025/26 tax year
 // keeps weekly hours within the 45h/week (3-month average) threshold so no
 // overtime premium is owed; this is a deliberate policy, not an oversight.
 // PH multiplier for employees (BCEA s.18)
-const PH_MULTIPLIER = 2.0
+export const PH_MULTIPLIER = 2.0
 // Sunday multiplier for employees not ordinarily rostered on Sundays (BCEA s.16).
 // Unlike Saturdays, this isn't covered by the 45h/week averaging argument above —
 // confirmed 2026-09-05 after a real underpayment was found (attendance-page preview
 // showed 2x, the persisted payroll calc silently paid 1x — see payroll-sync.ts).
-const SUNDAY_MULTIPLIER = 2.0
+export const SUNDAY_MULTIPLIER = 2.0
 
 export type PayStructure = 'hourly' | 'daily' | 'floor'
 export type WorkerType   = 'employee' | 'contractor'
@@ -135,6 +135,7 @@ export interface EntryInput {
   // additions
   bonus:          number
   otherAdditions: number
+  dayAdjustments: number   // Σ (edited day amount − standard) from attendance amount overrides
   // deductions
   salaryAdvance:   number
   shopDeductions:  number
@@ -212,7 +213,7 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     }
   }
 
-  const grossPay = basicPay + saturdayPay + sundayPay + phPay + leavePay + entry.bonus + entry.otherAdditions
+  const grossPay = basicPay + saturdayPay + sundayPay + phPay + leavePay + entry.bonus + entry.otherAdditions + entry.dayAdjustments
 
   // UIF: employees only, 1% each side, capped
   const uifEmployee = isEmployee ? Math.min(grossPay * UIF_RATE, UIF_CAP) : 0
@@ -259,6 +260,7 @@ export function defaultEntry(): EntryInput {
     unpaidLeaveDays:      0,
     bonus:                0,
     otherAdditions:       0,
+    dayAdjustments:       0,
     salaryAdvance:        0,
     shopDeductions:       0,
     partDayDeductions:    0,

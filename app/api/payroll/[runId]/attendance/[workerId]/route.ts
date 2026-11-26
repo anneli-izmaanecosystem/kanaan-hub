@@ -72,6 +72,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
       absent:            existing?.absent ?? defaultAbsent,
       absenceReason:     existing?.absenceReason ?? null,
       calculatedAmount:  existing?.calculatedAmount ?? null,
+      amountOverride:    existing?.amountOverride ?? null,
       phDoubleConfirmed: existing?.phDoubleConfirmed ?? null,
       source:            existing?.source ?? 'manual',
       note:              existing?.note ?? null,
@@ -124,6 +125,11 @@ export async function POST(req: NextRequest, { params }: Params) {
     phDoubleConfirmed: phDoubleConfirmed ?? null,
     source:            source ?? 'manual',
     note:              note ?? null,
+    // Edited day amount: only changed when the body says so (imports and other saves
+    // that don't send it keep whatever was typed). '' or null clears it.
+    ...('amountOverride' in body
+      ? { amountOverride: body.amountOverride === '' || body.amountOverride == null ? null : String(body.amountOverride) }
+      : {}),
   }
 
   if (existing) {
