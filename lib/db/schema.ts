@@ -24,7 +24,7 @@ export const entityTypeEnum   = pgEnum('entity_type',   ['kanaan', 'plant_hire',
 export const workerTypeEnum   = pgEnum('worker_type',   ['employee', 'contractor'])
 export const payStructureEnum = pgEnum('pay_structure', ['hourly', 'daily', 'floor'])
 export const dayTypeEnum      = pgEnum('day_type',      ['weekday', 'saturday', 'sunday', 'public_holiday'])
-export const advanceTypeEnum  = pgEnum('advance_type',  ['cash_advance', 'shop_deduction'])
+export const advanceTypeEnum  = pgEnum('advance_type',  ['cash_advance', 'shop_deduction', 'part_day'])
 export const dataSourceEnum   = pgEnum('data_source',   ['whatsapp', 'photo_timesheet', 'manual'])
 export const documentCategoryEnum = pgEnum('document_category', ['coida', 'uif', 'payroll', 'other'])
 
@@ -250,6 +250,8 @@ export const payrollEntries = pgTable('payroll_entries', {
   // deductions
   salaryAdvance:  numeric('salary_advance',  { precision: 10, scale: 2 }).notNull().default('0'),
   shopDeductions: numeric('shop_deductions', { precision: 10, scale: 2 }).notNull().default('0'),
+  // Unworked share of a part-worked day (advances rows of type 'part_day')
+  partDayDeductions: numeric('part_day_deductions', { precision: 10, scale: 2 }).notNull().default('0'),
   uifEmployee:    numeric('uif_employee',    { precision: 10, scale: 2 }).notNull().default('0'),
   uifEmployer:    numeric('uif_employer',    { precision: 10, scale: 2 }).notNull().default('0'),
   otherDeductions:numeric('other_deductions',{ precision: 10, scale: 2 }).notNull().default('0'),

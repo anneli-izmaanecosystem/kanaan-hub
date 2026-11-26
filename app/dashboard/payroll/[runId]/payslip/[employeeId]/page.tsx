@@ -21,7 +21,7 @@ type Entry = {
   daysWorked: string; saturdayDays: string; sundayDays: string
   basicPay: string; saturdayPay: string; sundayPay: string; phPay: string
   bonus: string; otherAdditions: string
-  salaryAdvance: string; shopDeductions: string; loanDeduction: string; leavePay: string
+  salaryAdvance: string; shopDeductions: string; partDayDeductions?: string; loanDeduction: string; leavePay: string
   uifEmployee: string; uifEmployer: string; otherDeductions: string
   grossPay: string; netPay: string
   annualLeaveDaysTaken: string; sickLeaveDaysTaken: string
@@ -73,7 +73,7 @@ export default function PayslipPage() {
   // Fuel-log day-rate worker (Alpheus): tlbReconSummary is set during import
   const isFuelLog = worker.payStructure === 'floor' && !!entry.tlbReconSummary
 
-  const hasDeductions = [entry.salaryAdvance, entry.shopDeductions, entry.loanDeduction ?? '0', entry.uifEmployee, entry.otherDeductions]
+  const hasDeductions = [entry.salaryAdvance, entry.shopDeductions, entry.partDayDeductions ?? '0', entry.loanDeduction ?? '0', entry.uifEmployee, entry.otherDeductions]
     .some(v => parseFloat(v) > 0)
 
   return (
@@ -206,6 +206,7 @@ export default function PayslipPage() {
               <tbody className="divide-y divide-gray-50">
                 {parseFloat(entry.salaryAdvance)  > 0 && <Row label="Salary advance"    value={entry.salaryAdvance}  red />}
                 {parseFloat(entry.shopDeductions) > 0 && <Row label="Shop deductions"   value={entry.shopDeductions} red />}
+                {parseFloat(entry.partDayDeductions ?? '0') > 0 && <Row label="Part day" value={entry.partDayDeductions!} red />}
                 {loans.filter(l => l.amount > 0).map(l => (
                   <Row key={l.loanId} label={`Loan repayment${l.reason ? ` — ${l.reason}` : ''}`} value={l.amount} red />
                 ))}

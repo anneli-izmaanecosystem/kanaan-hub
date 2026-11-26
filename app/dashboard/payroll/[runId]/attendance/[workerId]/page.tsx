@@ -345,6 +345,7 @@ export default function AttendancePage() {
 
   const totalAdvances   = advances.filter(a => a.advanceType === 'cash_advance').reduce((s, a) => s + parseFloat(a.amount), 0)
   const totalShop       = advances.filter(a => a.advanceType === 'shop_deduction').reduce((s, a) => s + parseFloat(a.amount), 0)
+  const totalPartDay    = advances.filter(a => a.advanceType === 'part_day').reduce((s, a) => s + parseFloat(a.amount), 0)
 
   // timesheetMode: any day was saved from a photo timesheet upload
   const timesheetMode = days.some(d => d.source === 'photo_timesheet')
@@ -409,7 +410,7 @@ export default function AttendancePage() {
     : worker.payStructure === 'daily' ? annualLeaveDays * parseFloat(worker.dailyRate ?? '0') : 0
 
   const grossPay = round2(attendanceGross + saturdayExtra + leavePayEst)
-  const totalDeds = round2(totalAdvances + totalShop + loanTotal)
+  const totalDeds = round2(totalAdvances + totalShop + totalPartDay + loanTotal)
 
   const pendingPH = days.filter(d => d.dayType === 'public_holiday' && !d.absent && d.phDoubleConfirmed === null && worker.workerType === 'employee')
 
@@ -975,6 +976,7 @@ export default function AttendancePage() {
             </div>
             {totalAdvances > 0 && <SummaryRow label="Salary advances" value={`-${fmt(totalAdvances)}`} red />}
             {totalShop     > 0 && <SummaryRow label="Shop deductions" value={`-${fmt(totalShop)}`}     red />}
+            {totalPartDay  > 0 && <SummaryRow label="Part day"        value={`-${fmt(totalPartDay)}`}  red />}
             {loanTotal     > 0 && <SummaryRow label="Loan repayment"  value={`-${fmt(loanTotal)}`}     red />}
             {worker.workerType === 'employee' && (
               <SummaryRow label="UIF (1%)" value={`-${fmt(Math.min(grossPay * 0.01, 177.12))}`} red />
@@ -1037,6 +1039,7 @@ export default function AttendancePage() {
                   className={`${inp} w-full`}>
                   <option value="cash_advance">Cash advance</option>
                   <option value="shop_deduction">Shop deduction</option>
+                  <option value="part_day">Part day</option>
                 </select>
                 <input type="text" placeholder="Note (optional)" value={advForm.note}
                   onChange={e => setAdvForm(f => ({ ...f, note: e.target.value }))}
@@ -1062,7 +1065,7 @@ export default function AttendancePage() {
                   <div key={a.id} className="flex items-center justify-between px-4 py-2">
                     <div>
                       <p className="text-xs font-medium text-gray-800">
-                        {a.advanceType === 'cash_advance' ? 'Cash advance' : 'Shop deduction'}
+                        {a.advanceType === 'cash_advance' ? 'Cash advance' : a.advanceType === 'part_day' ? 'Part day' : 'Shop deduction'}
                       </p>
                       <p className="text-xs text-gray-400">{fmtDate(a.date)}{a.note ? ` · ${a.note}` : ''}</p>
                     </div>
@@ -1079,7 +1082,7 @@ export default function AttendancePage() {
                 ))}
                 <div className="px-4 py-2 bg-gray-50 flex justify-between text-xs font-semibold text-gray-700">
                   <span>Total deductions</span>
-                  <span className="text-red-600">-{fmt(totalAdvances + totalShop)}</span>
+                  <span className="text-red-600">-{fmt(totalAdvances + totalShop + totalPartDay)}</span>
                 </div>
               </div>
             )}

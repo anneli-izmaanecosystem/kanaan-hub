@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
   for (const { entry, worker } of rows) {
     const gross  = parseFloat(entry.grossPay)
     const net    = parseFloat(entry.netPay)
-    const ded    = parseFloat(entry.salaryAdvance) + parseFloat(entry.shopDeductions) + parseFloat(entry.otherDeductions)
+    const ded    = parseFloat(entry.salaryAdvance) + parseFloat(entry.shopDeductions) + parseFloat(entry.partDayDeductions) + parseFloat(entry.otherDeductions)
     const uif    = parseFloat(entry.uifEmployee)
 
     const acc = byWorker.get(worker.id) ?? { id: worker.id, name: worker.name, idNumber: worker.idNumber, grossPay: 0, deductions: 0, netPay: 0, uifEmployee: 0 }

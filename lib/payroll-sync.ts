@@ -76,6 +76,8 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
   const hasCashAdvances = advRows.some(a => a.advanceType === 'cash_advance')
   ei.shopDeductions = hasShopAdvances ? 0 : parseFloat(entry.shopDeductions ?? '0')
   ei.salaryAdvance  = hasCashAdvances ? 0 : parseFloat(entry.salaryAdvance  ?? '0')
+  // Part-day deductions only ever come from advances rows
+  ei.partDayDeductions = 0
 
   // Sum advances/shop deductions from the advances table now, before either the
   // floor (Alpheus fuel-log) or standard branch below uses ei.salaryAdvance/shopDeductions.
@@ -83,6 +85,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
     const amt = parseFloat(a.amount ?? '0')
     if (a.advanceType === 'cash_advance')   ei.salaryAdvance  += amt
     if (a.advanceType === 'shop_deduction') ei.shopDeductions += amt
+    if (a.advanceType === 'part_day')       ei.partDayDeductions += amt
   }
 
   // If any day was imported from a photo timesheet, that timesheet is the source of truth.
@@ -175,7 +178,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
 
     const uifEmployee = worker.workerType === 'employee' ? Math.min(grossOverride * 0.01, 177.12) : 0
     const uifEmployer = uifEmployee
-    const totalDeds   = ei.salaryAdvance + ei.shopDeductions + ei.otherDeductions + ei.loanDeduction + uifEmployee
+    const totalDeds   = ei.salaryAdvance + ei.shopDeductions + ei.partDayDeductions + ei.otherDeductions + ei.loanDeduction + uifEmployee
     const netPay      = round2(grossOverride - totalDeds)
 
     await db
@@ -185,6 +188,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
         saturdayDays:         String(fuelSaturdays.length),
         salaryAdvance:        String(ei.salaryAdvance),
         shopDeductions:       String(ei.shopDeductions),
+        partDayDeductions:    String(ei.partDayDeductions),
         otherDeductions:      String(ei.otherDeductions),
         loanDeduction:        String(ei.loanDeduction),
         annualLeaveDaysTaken: String(ei.annualLeaveDaysTaken),
@@ -218,6 +222,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       sundayDays:           String(ei.sundayDays),
       salaryAdvance:        String(ei.salaryAdvance),
       shopDeductions:       String(ei.shopDeductions),
+      partDayDeductions:    String(ei.partDayDeductions),
       otherDeductions:      String(ei.otherDeductions),
       loanDeduction:        String(ei.loanDeduction),
       annualLeaveDaysTaken: String(ei.annualLeaveDaysTaken),

@@ -48,6 +48,8 @@ export async function PATCH(
       otherAdditions:       p('otherAdditions',       '0'),
       salaryAdvance:        p('salaryAdvance',        '0'),
       shopDeductions:       p('shopDeductions',       '0'),
+      // Part-day deductions come from the attendance page's deductions list, not this form
+      partDayDeductions:    parseFloat(entry.partDayDeductions ?? '0'),
       otherDeductions:      p('otherDeductions',      '0'),
       // Loan instalments are set from the loan, never from this form (lib/loans.ts)
       loanDeduction:        parseFloat(entry.loanDeduction ?? '0'),

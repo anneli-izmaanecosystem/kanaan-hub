@@ -136,6 +136,7 @@ export interface EntryInput {
   // deductions
   salaryAdvance:   number
   shopDeductions:  number
+  partDayDeductions: number  // unworked share of part-worked days ('part_day' advances)
   otherDeductions: number
   loanDeduction:   number   // Σ this run's staff-loan repayments (lib/loans.ts)
   // leave tracking
@@ -212,7 +213,7 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
   const uifEmployee = isEmployee ? Math.min(grossPay * UIF_RATE, UIF_CAP) : 0
   const uifEmployer = isEmployee ? Math.min(grossPay * UIF_RATE, UIF_CAP) : 0
 
-  const netPay = grossPay - uifEmployee - entry.salaryAdvance - entry.shopDeductions - entry.otherDeductions - entry.loanDeduction
+  const netPay = grossPay - uifEmployee - entry.salaryAdvance - entry.shopDeductions - entry.partDayDeductions - entry.otherDeductions - entry.loanDeduction
 
   // NMW guard (hourly workers only)
   const effectiveHourly = worker.payStructure === 'hourly'
@@ -253,6 +254,7 @@ export function defaultEntry(): EntryInput {
     otherAdditions:       0,
     salaryAdvance:        0,
     shopDeductions:       0,
+    partDayDeductions:    0,
     otherDeductions:      0,
     loanDeduction:        0,
     annualLeaveDaysTaken: 0,
