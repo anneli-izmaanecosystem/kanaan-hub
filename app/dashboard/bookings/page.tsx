@@ -219,7 +219,12 @@ function BookingsPageContent() {
         ))}
       </div>
 
-      {loading ? (
+      {/* In list view, keep the list mounted while reloading so typed search text and
+          filters survive the switch to "All bookings". */}
+      {loading && view === 'list' && bookings.length > 0 && (
+        <p className="text-xs text-gray-400 mb-2">Loading all bookings…</p>
+      )}
+      {loading && !(view === 'list' && bookings.length > 0) ? (
         <p className="text-sm text-gray-400">Loading…</p>
       ) : view === 'grid' ? (
         <RoomGrid bookings={bookings} rooms={tabRooms} rangeStart={rangeStart} rangeEnd={rangeEnd} />
@@ -418,6 +423,12 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
   useEffect(() => {
     if ((payDateFrom || payDateTo) && !showAll) setShowAll(true)
   }, [payDateFrom, payDateTo])
+
+  // Same for a text search: looking up a guest or invoice number from months ago
+  // would find nothing in the rolling window, so search full history.
+  useEffect(() => {
+    if (search.trim() && !showAll) setShowAll(true)
+  }, [search])
 
   // Any change to what's shown should bring the user back to page 1 — otherwise
   // narrowing a filter can strand them on a now-empty trailing page.
