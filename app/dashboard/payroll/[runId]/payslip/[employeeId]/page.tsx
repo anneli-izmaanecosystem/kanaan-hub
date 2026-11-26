@@ -15,6 +15,7 @@ type Worker = {
   name: string; idNumber: string | null; bankName: string | null
   bankAccount: string | null; workerType: string; payStructure: string
   position: string | null; department: string | null
+  hourlyRate?: string | null; dailyRate?: string | null
 }
 type Entry = {
   ordinaryHours: string; saturdayHours: string; sundayHours: string; phHours: string
@@ -72,6 +73,12 @@ export default function PayslipPage() {
   const isContractor = worker.workerType === 'contractor'
   // Fuel-log day-rate worker (Alpheus): tlbReconSummary is set during import
   const isFuelLog = worker.payStructure === 'floor' && !!entry.tlbReconSummary
+
+  // Sunday multiplier: employees always ×2 (BCEA s16); contractors only for Sundays marked "pay ×2"
+  const sundayBase = worker.payStructure === 'hourly'
+    ? parseFloat(entry.sundayHours) * parseFloat(worker.hourlyRate ?? '0')
+    : parseFloat(entry.sundayDays)  * parseFloat(worker.dailyRate  ?? '0')
+  const sundayX = !isContractor || (sundayBase > 0 && parseFloat(entry.sundayPay) > sundayBase + 0.005) ? ' × 2' : ''
 
   const hasDeductions = [entry.salaryAdvance, entry.shopDeductions, entry.partDayDeductions ?? '0', entry.loanDeduction ?? '0', entry.uifEmployee, entry.otherDeductions]
     .some(v => parseFloat(v) > 0)
@@ -173,8 +180,8 @@ export default function PayslipPage() {
               )}
               {parseFloat(entry.sundayPay)       > 0 && (
                 <Row label={
-                  worker.payStructure === 'hourly' ? `Sunday pay (${entry.sundayHours} hrs × 2)`
-                    : `Sunday (${entry.sundayDays} day(s) × 2)`
+                  worker.payStructure === 'hourly' ? `Sunday pay (${entry.sundayHours} hrs${sundayX})`
+                    : `Sunday (${entry.sundayDays} day(s)${sundayX})`
                 } value={entry.sundayPay} />
               )}
               {parseFloat(entry.phPay)          > 0 && <Row label="Public holiday pay (× 2.0)"  value={entry.phPay} />}

@@ -60,7 +60,8 @@ function calcAmount(worker: Worker, day: Day, phDouble: boolean): number {
     if (day.dayType === 'public_holiday') return worker.workerType === 'employee' && phDouble ? round2(hours * rate * 2) : round2(hours * rate)
     // Sunday: only pay if hours were explicitly entered; no default hours.
     // Employees 2x (BCEA s.16), contractors normal rate.
-    if (day.dayType === 'sunday')         return day.hoursWorked !== null ? round2(hours * rate * (worker.workerType === 'employee' ? 2 : 1)) : 0
+    // Contractors: 2x only when the Sunday is marked "pay ×2" (phDoubleConfirmed).
+    if (day.dayType === 'sunday')         return day.hoursWorked !== null ? round2(hours * rate * (worker.workerType === 'employee' || phDouble ? 2 : 1)) : 0
     return round2(hours * rate)
   }
 
@@ -68,7 +69,7 @@ function calcAmount(worker: Worker, day: Day, phDouble: boolean): number {
     const rate = parseFloat(worker.dailyRate ?? '0')
     if (day.dayType === 'public_holiday') return worker.workerType === 'employee' && phDouble ? round2(rate * 2) : (worker.workerType === 'contractor' ? 0 : rate)
     // Sunday: ticked present (absent handled above). Employees 2x (BCEA s.16), contractors normal rate.
-    if (day.dayType === 'sunday')         return round2(rate * (worker.workerType === 'employee' ? 2 : 1))
+    if (day.dayType === 'sunday')         return round2(rate * (worker.workerType === 'employee' || phDouble ? 2 : 1))
     return rate
   }
 
@@ -850,6 +851,17 @@ export default function AttendancePage() {
                           }`}>
                             {DAY_LABELS[day.dayType]}
                           </span>
+                        )}
+                        {/* Contractors: optionally pay a worked Sunday double (employees always are) */}
+                        {isSun && worker.workerType === 'contractor' && !day.absent && worker.payStructure !== 'floor' && (
+                          isLocked
+                            ? (day.phDoubleConfirmed && <span className="ml-1 rounded-full bg-red-600 px-1.5 py-0.5 text-xs font-medium text-white">×2</span>)
+                            : <button type="button"
+                                title={day.phDoubleConfirmed ? 'Paid double — click to pay normal rate' : 'Pay this Sunday double'}
+                                onClick={() => saveDay(day, { phDoubleConfirmed: !day.phDoubleConfirmed })}
+                                className={`ml-1 rounded-full px-1.5 py-0.5 text-xs font-medium ${day.phDoubleConfirmed ? 'bg-red-600 text-white' : 'border border-red-200 text-red-600 hover:bg-red-100'}`}>
+                                {day.phDoubleConfirmed ? '×2' : 'Pay ×2'}
+                              </button>
                         )}
                       </td>
 

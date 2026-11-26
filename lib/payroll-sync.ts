@@ -123,7 +123,10 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       if      (d.dayType === 'saturday')       ei.saturdayHours += hrs
       // Sunday: BCEA s.16 premium (2x for employees) — kept out of ordinaryHours so
       // it isn't silently paid at 1x. Fixed 2026-09-05 after a real underpayment.
-      else if (d.dayType === 'sunday')         ei.sundayHours   += hrs
+      else if (d.dayType === 'sunday') {
+        ei.sundayHours += hrs
+        if (d.phDoubleConfirmed) ei.sundayDoubleHours += hrs  // contractor Sunday marked "pay ×2"
+      }
       else if (d.dayType === 'public_holiday') {
         // Only accumulate in phHours (×2) when user confirmed double pay
         if (d.phDoubleConfirmed) ei.phHours       += hrs
@@ -135,7 +138,10 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       if      (d.dayType === 'saturday')       ei.saturdayDays += 1
       // Sunday: BCEA s.16 premium (2x for employees) — previously unpaid entirely.
       // Fixed 2026-09-05 after a real underpayment was found on the hourly path.
-      else if (d.dayType === 'sunday')         ei.sundayDays   += 1
+      else if (d.dayType === 'sunday') {
+        ei.sundayDays += 1
+        if (d.phDoubleConfirmed) ei.sundayDoubleDays += 1  // contractor Sunday marked "pay ×2"
+      }
       else if (d.dayType === 'public_holiday') {
         // Only pay double (BCEA s.18) once confirmed; otherwise normal day rate.
         if (d.phDoubleConfirmed) ei.phDays    += 1

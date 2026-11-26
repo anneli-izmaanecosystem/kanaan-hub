@@ -123,11 +123,13 @@ export interface EntryInput {
   ordinaryHours: number
   saturdayHours: number
   sundayHours:   number   // BCEA s.16 — employees only, paid at SUNDAY_MULTIPLIER
+  sundayDoubleHours: number  // contractors: Sunday hours marked "pay ×2" (subset of sundayHours)
   phHours:       number   // public holiday hours — employee only, if confirmed double
   // days-based (daily & floor workers)
   daysWorked:    number
   saturdayDays:  number
   sundayDays:    number   // BCEA s.16 — employees only, paid at SUNDAY_MULTIPLIER
+  sundayDoubleDays:  number  // contractors: Sundays marked "pay ×2" (subset of sundayDays)
   phDays:        number   // public holiday days — daily workers only, if confirmed double
   unpaidLeaveDays: number  // floor workers: days to deduct from floor
   // additions
@@ -172,7 +174,9 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     saturdayPay = entry.saturdayHours * rate   // normal rate — hours within 45h/week average
     // Sunday: double pay for employees (BCEA s.16); contractors are paid their normal
     // rate for a Sunday they actually worked (no BCEA premium, but not R0 either).
-    sundayPay = entry.sundayHours * rate * (isEmployee ? SUNDAY_MULTIPLIER : 1)
+    // ... unless a contractor's Sunday was marked "pay ×2" on the attendance page.
+    sundayPay = isEmployee ? entry.sundayHours * rate * SUNDAY_MULTIPLIER
+                           : (entry.sundayHours + entry.sundayDoubleHours) * rate
     // PH: double pay for employees only, zero for contractors
     phPay = isEmployee ? entry.phHours * rate * PH_MULTIPLIER : 0
 
@@ -181,7 +185,8 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     basicPay    = entry.daysWorked    * rate
     saturdayPay = entry.saturdayDays  * rate  // flat day rate on Saturdays (per actual practice)
     // Sunday: double day rate for employees (BCEA s.16), normal day rate for contractors
-    sundayPay = entry.sundayDays * rate * (isEmployee ? SUNDAY_MULTIPLIER : 1)
+    sundayPay = isEmployee ? entry.sundayDays * rate * SUNDAY_MULTIPLIER
+                           : (entry.sundayDays + entry.sundayDoubleDays) * rate
     // PH: double day rate for employees once confirmed, zero for contractors (BCEA s.18)
     phPay = isEmployee ? entry.phDays * rate * PH_MULTIPLIER : 0
 
@@ -244,10 +249,12 @@ export function defaultEntry(): EntryInput {
     ordinaryHours:        0,
     saturdayHours:        0,
     sundayHours:          0,
+    sundayDoubleHours:    0,
     phHours:              0,
     daysWorked:           0,
     saturdayDays:         0,
     sundayDays:           0,
+    sundayDoubleDays:     0,
     phDays:               0,
     unpaidLeaveDays:      0,
     bonus:                0,

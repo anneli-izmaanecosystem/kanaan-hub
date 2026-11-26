@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/lib/auth'
-import { db, payrollEntries, workers, payrollRuns } from '@/lib/db'
-import { eq } from 'drizzle-orm'
+import { db, payrollEntries, workers, payrollRuns, attendanceDays } from '@/lib/db'
+import { and, eq } from 'drizzle-orm'
 import { calculatePayroll } from '@/lib/payroll'
 
 export async function PATCH(
@@ -31,6 +31,12 @@ export async function PATCH(
       .from(workers)
       .where(eq(workers.id, entry.workerId))
 
+    // Contractor Sundays marked "pay ×2" on the attendance page
+    const doubleSundays = await db.select().from(attendanceDays).where(and(
+      eq(attendanceDays.runId, entry.runId), eq(attendanceDays.workerId, entry.workerId),
+      eq(attendanceDays.dayType, 'sunday'), eq(attendanceDays.absent, false), eq(attendanceDays.phDoubleConfirmed, true),
+    ))
+
     const p = (key: string, fallback: string) =>
       parseFloat(body[key] ?? entry[key as keyof typeof entry] ?? fallback)
 
@@ -38,10 +44,12 @@ export async function PATCH(
       ordinaryHours:        p('ordinaryHours',        '0'),
       saturdayHours:        p('saturdayHours',        '0'),
       sundayHours:          p('sundayHours',          '0'),
+      sundayDoubleHours:    doubleSundays.reduce((s, d) => s + parseFloat(d.hoursWorked ?? '0'), 0),
       phHours:              p('phHours',              '0'),
       daysWorked:           p('daysWorked',           '0'),
       saturdayDays:         p('saturdayDays',         '0'),
       sundayDays:           p('sundayDays',           '0'),
+      sundayDoubleDays:     doubleSundays.length,
       phDays:               p('phDays',               '0'),
       unpaidLeaveDays:      p('unpaidLeaveDays',      '0'),
       bonus:                p('bonus',                '0'),
