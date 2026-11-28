@@ -116,6 +116,8 @@ export interface WorkerForPayroll {
   saturdayRate?: string | null
   // paid annual leave — hours one leave day is worth (hourly workers)
   hoursPerLeaveDay?: string | null
+  // paid annual leave — fixed rand value per leave day, overriding the current rate
+  leaveDayRate?: string | null
 }
 
 export interface EntryInput {
@@ -204,7 +206,10 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
   // Paid annual leave (BCEA s21): normal pay for the leave taken. Employees only; the
   // floor salary already covers a floor worker's leave days.
   let leavePay = 0
-  if (isEmployee && entry.annualLeaveDaysTaken > 0) {
+  const leaveDayRate = parseFloat(worker.leaveDayRate ?? '')
+  if (isEmployee && entry.annualLeaveDaysTaken > 0 && worker.payStructure !== 'floor' && leaveDayRate > 0) {
+    leavePay = entry.annualLeaveDaysTaken * leaveDayRate
+  } else if (isEmployee && entry.annualLeaveDaysTaken > 0) {
     if (worker.payStructure === 'hourly') {
       const leaveHrs = parseFloat(worker.hoursPerLeaveDay ?? '') || parseFloat(worker.stdHoursPerDay ?? '') || 8
       leavePay = entry.annualLeaveDaysTaken * leaveHrs * parseFloat(worker.hourlyRate ?? '0')

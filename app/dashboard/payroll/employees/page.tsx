@@ -13,6 +13,7 @@ type Worker = {
     bankName: string | null; bankAccount: string | null; active: boolean
     startDate: string | null; notes: string | null
     leaveMethod: string | null; leaveStartDate: string | null; hoursPerLeaveDay: string | null
+    leaveDayRate: string | null
   }
   entity: Entity
 }
@@ -29,7 +30,7 @@ const blank = {
   hourlyRate: '', stdHoursPerDay: '6.5',
   dailyRate: '', floorSalary: '', saturdayRate: '',
   department: '', position: '', startDate: '', notes: '',
-  leaveMethod: '', leaveStartDate: '', hoursPerLeaveDay: '8',
+  leaveMethod: '', leaveStartDate: '', hoursPerLeaveDay: '8', leaveDayRate: '',
 }
 
 export default function WorkersPage() {
@@ -70,7 +71,7 @@ export default function WorkersPage() {
       department: w.department ?? '', position: w.position ?? '',
       startDate: w.startDate ?? '', notes: w.notes ?? '',
       leaveMethod: w.leaveMethod ?? '', leaveStartDate: w.leaveStartDate ?? '',
-      hoursPerLeaveDay: w.hoursPerLeaveDay ?? '8',
+      hoursPerLeaveDay: w.hoursPerLeaveDay ?? '8', leaveDayRate: w.leaveDayRate ?? '',
     })
     setError(''); setShowForm(true)
   }
@@ -303,6 +304,16 @@ export default function WorkersPage() {
                         <input type="number" step="0.5" className={inp} value={form.hoursPerLeaveDay}
                           onChange={e => s('hoursPerLeaveDay', e.target.value)} />
                       </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className={lbl}>Leave pay (R/day)</label>
+                        <input type="number" step="0.01" className={inp} value={form.leaveDayRate}
+                          placeholder="Current rate" onChange={e => s('leaveDayRate', e.target.value)} />
+                      </div>
+                      <p className="col-span-2 self-end pb-2 text-xs text-gray-500">
+                        Leave this blank to pay leave at the worker&apos;s current rate. Fill it in when the leave was earned at a different rate.
+                      </p>
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">

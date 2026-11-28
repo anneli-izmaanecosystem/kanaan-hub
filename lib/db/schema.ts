@@ -147,6 +147,9 @@ export const workers = pgTable('workers', {
   leaveMethod:      text('leave_method'),
   leaveStartDate:   date('leave_start_date'),
   hoursPerLeaveDay: numeric('hours_per_leave_day', { precision: 4, scale: 2 }).notNull().default('8'),
+  // Rand value of one paid leave day, when it isn't the worker's current rate — e.g. leave
+  // mostly earned before a pay increase. null = current rate.
+  leaveDayRate:     numeric('leave_day_rate', { precision: 10, scale: 2 }),
 })
 
 // ── Worker aliases (WhatsApp informal name variants) ──────────────────────────

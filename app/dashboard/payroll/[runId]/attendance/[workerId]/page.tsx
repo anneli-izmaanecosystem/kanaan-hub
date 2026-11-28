@@ -15,6 +15,7 @@ type Worker = {
   dailyRate: string | null; floorSalary: string | null; saturdayRate: string | null
   department: string | null; position: string | null
   hoursPerLeaveDay?: string | null
+  leaveDayRate?: string | null
 }
 type Run = { id: number; periodStart: string; periodEnd: string; status: string }
 type RunWorker = { id: number; name: string }
@@ -404,7 +405,9 @@ export default function AttendancePage() {
     ? days.filter(d => d.absent && d.absenceReason === 'annual_leave'
         && !(timesheetMode && d.source !== 'photo_timesheet')).length
     : 0
-  const leavePayEst = worker.payStructure === 'hourly'
+  const leavePayEst = parseFloat(worker.leaveDayRate ?? '') > 0 && worker.payStructure !== 'floor'
+    ? annualLeaveDays * parseFloat(worker.leaveDayRate!)
+    : worker.payStructure === 'hourly'
     ? annualLeaveDays * (parseFloat(worker.hoursPerLeaveDay ?? '') || parseFloat(worker.stdHoursPerDay ?? '') || 8) * parseFloat(worker.hourlyRate ?? '0')
     : worker.payStructure === 'daily' ? annualLeaveDays * parseFloat(worker.dailyRate ?? '0') : 0
 

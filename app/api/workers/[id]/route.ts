@@ -39,6 +39,7 @@ export async function PATCH(
           ? { leaveMethod: body.leaveMethod === 'hours' || body.leaveMethod === 'days' ? body.leaveMethod : null }
           : {}),
         ...(body.leaveStartDate !== undefined ? { leaveStartDate: n(body.leaveStartDate) } : {}),
+        ...(body.leaveDayRate !== undefined ? { leaveDayRate: n(body.leaveDayRate) } : {}),
         ...(n(body.hoursPerLeaveDay) ? { hoursPerLeaveDay: n(body.hoursPerLeaveDay)! } : {}),
       })
       .where(eq(workers.id, parseInt(id)))
