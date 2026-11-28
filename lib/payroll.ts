@@ -118,6 +118,8 @@ export interface WorkerForPayroll {
   hoursPerLeaveDay?: string | null
   // paid annual leave — fixed rand value per leave day, overriding the current rate
   leaveDayRate?: string | null
+  // daily — bonus per day worked on top of dailyRate (not paid on leave days)
+  dayBonus?: string | null
 }
 
 export interface EntryInput {
@@ -138,6 +140,7 @@ export interface EntryInput {
   bonus:          number
   otherAdditions: number
   dayAdjustments: number   // Σ (edited day amount − standard) from attendance amount overrides
+  dayBonusOff:    boolean  // this run pays the normal rate only (quiet months)
   // deductions
   salaryAdvance:   number
   shopDeductions:  number
@@ -155,6 +158,7 @@ export interface PayrollResult {
   sundayPay:      number
   phPay:          number
   leavePay:       number
+  dayBonusPay:    number
   grossPay:       number
   uifEmployee:    number
   uifEmployer:    number
@@ -218,7 +222,13 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     }
   }
 
-  const grossPay = basicPay + saturdayPay + sundayPay + phPay + leavePay + entry.bonus + entry.otherAdditions + entry.dayAdjustments
+  // Day bonus: a flat amount per day worked (any day type) on top of the normal day rate.
+  // Leave days don't earn it — leave is paid at the normal rate.
+  const dayBonusPay = worker.payStructure === 'daily' && !entry.dayBonusOff
+    ? (entry.daysWorked + entry.saturdayDays + entry.sundayDays + entry.phDays) * (parseFloat(worker.dayBonus ?? '') || 0)
+    : 0
+
+  const grossPay = basicPay + saturdayPay + sundayPay + phPay + leavePay + dayBonusPay + entry.bonus + entry.otherAdditions + entry.dayAdjustments
 
   // UIF: employees only, 1% each side, capped
   const uifEmployee = isEmployee ? Math.min(grossPay * UIF_RATE, UIF_CAP) : 0
@@ -241,6 +251,7 @@ export function calculatePayroll(worker: WorkerForPayroll, entry: EntryInput): P
     sundayPay:           round2(sundayPay),
     phPay:               round2(phPay),
     leavePay:            round2(leavePay),
+    dayBonusPay:         round2(dayBonusPay),
     grossPay:            round2(grossPay),
     uifEmployee:         round2(uifEmployee),
     uifEmployer:         round2(uifEmployer),
@@ -266,6 +277,7 @@ export function defaultEntry(): EntryInput {
     bonus:                0,
     otherAdditions:       0,
     dayAdjustments:       0,
+    dayBonusOff:          false,
     salaryAdvance:        0,
     shopDeductions:       0,
     partDayDeductions:    0,

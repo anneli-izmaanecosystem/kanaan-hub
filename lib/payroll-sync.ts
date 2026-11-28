@@ -98,6 +98,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
   // Preserve all manually-entered values that are not rebuilt from attendance/advances
   const ei = defaultEntry()
   ei.bonus           = parseFloat(entry.bonus           ?? '0')
+  ei.dayBonusOff     = entry.dayBonusOff
   ei.otherAdditions  = parseFloat(entry.otherAdditions  ?? '0')
   ei.otherDeductions = parseFloat(entry.otherDeductions ?? '0')
   // Staff loan instalments due on this run — adds any missing repayment rows first
@@ -246,6 +247,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
         saturdayPay:          String(saturdayPay),
         phPay:                '0',
         dayAdjustments:       '0',  // edited fuel-log days are already in the sums above
+        dayBonusPay:          '0',
         grossPay:             String(grossOverride),
         uifEmployee:          String(uifEmployee),
         uifEmployer:          String(uifEmployer),
@@ -282,6 +284,7 @@ export async function recalculatePayrollEntry(rid: number, wid: number): Promise
       sundayPay:            String(calc.sundayPay),
       phPay:                String(calc.phPay),
       dayAdjustments:       String(round2(ei.dayAdjustments)),
+      dayBonusPay:          String(calc.dayBonusPay),
       grossPay:             String(calc.grossPay),
       uifEmployee:          String(calc.uifEmployee),
       uifEmployer:          String(calc.uifEmployer),

@@ -56,6 +56,8 @@ export async function PATCH(
       otherAdditions:       p('otherAdditions',       '0'),
       // Edited day amounts come from the attendance page, not this form
       dayAdjustments:       parseFloat(entry.dayAdjustments ?? '0'),
+      // Day-bonus on/off is set on the attendance page
+      dayBonusOff:          entry.dayBonusOff,
       salaryAdvance:        p('salaryAdvance',        '0'),
       shopDeductions:       p('shopDeductions',       '0'),
       // Part-day deductions come from the attendance page's deductions list, not this form
@@ -87,6 +89,7 @@ export async function PATCH(
         annualLeaveDaysTaken: String(entryInput.annualLeaveDaysTaken),
         sickLeaveDaysTaken:   String(entryInput.sickLeaveDaysTaken),
         leavePay:             String(calc.leavePay),
+        dayBonusPay:          String(calc.dayBonusPay),
         basicPay:             String(calc.basicPay),
         saturdayPay:          String(calc.saturdayPay),
         sundayPay:            String(calc.sundayPay),

@@ -150,6 +150,10 @@ export const workers = pgTable('workers', {
   // Rand value of one paid leave day, when it isn't the worker's current rate — e.g. leave
   // mostly earned before a pay increase. null = current rate.
   leaveDayRate:     numeric('leave_day_rate', { precision: 10, scale: 2 }),
+  // Day-paid workers: a bonus per day worked on top of the normal day rate (dailyRate).
+  // Shown as its own Bonus line on the payslip; leave pays at the normal rate only, and a
+  // run can switch it off (payrollEntries.dayBonusOff) for quiet months. null = none.
+  dayBonus:         numeric('day_bonus', { precision: 10, scale: 2 }),
 })
 
 // ── Worker aliases (WhatsApp informal name variants) ──────────────────────────
@@ -257,6 +261,8 @@ export const payrollEntries = pgTable('payroll_entries', {
   // Unworked share of a part-worked day (advances rows of type 'part_day')
   partDayDeductions: numeric('part_day_deductions', { precision: 10, scale: 2 }).notNull().default('0'),
   dayAdjustments: numeric('day_adjustments', { precision: 10, scale: 2 }).notNull().default('0'), // Σ (edited day amount − standard)
+  dayBonusPay:    numeric('day_bonus_pay',   { precision: 10, scale: 2 }).notNull().default('0'), // days worked × workers.dayBonus
+  dayBonusOff:    boolean('day_bonus_off').notNull().default(false), // this run reverts to the normal rate
   uifEmployee:    numeric('uif_employee',    { precision: 10, scale: 2 }).notNull().default('0'),
   uifEmployer:    numeric('uif_employer',    { precision: 10, scale: 2 }).notNull().default('0'),
   otherDeductions:numeric('other_deductions',{ precision: 10, scale: 2 }).notNull().default('0'),

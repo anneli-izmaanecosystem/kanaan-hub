@@ -40,6 +40,7 @@ export async function PATCH(
           : {}),
         ...(body.leaveStartDate !== undefined ? { leaveStartDate: n(body.leaveStartDate) } : {}),
         ...(body.leaveDayRate !== undefined ? { leaveDayRate: n(body.leaveDayRate) } : {}),
+        ...(body.dayBonus !== undefined ? { dayBonus: n(body.dayBonus) } : {}),
         ...(n(body.hoursPerLeaveDay) ? { hoursPerLeaveDay: n(body.hoursPerLeaveDay)! } : {}),
       })
       .where(eq(workers.id, parseInt(id)))

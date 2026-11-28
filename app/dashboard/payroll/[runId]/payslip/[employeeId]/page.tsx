@@ -15,13 +15,13 @@ type Worker = {
   name: string; idNumber: string | null; bankName: string | null
   bankAccount: string | null; workerType: string; payStructure: string
   position: string | null; department: string | null
-  hourlyRate?: string | null; dailyRate?: string | null
+  hourlyRate?: string | null; dailyRate?: string | null; dayBonus?: string | null
 }
 type Entry = {
   ordinaryHours: string; saturdayHours: string; sundayHours: string; phHours: string
   daysWorked: string; saturdayDays: string; sundayDays: string
   basicPay: string; saturdayPay: string; sundayPay: string; phPay: string
-  bonus: string; otherAdditions: string; dayAdjustments?: string
+  bonus: string; otherAdditions: string; dayAdjustments?: string; dayBonusPay?: string
   salaryAdvance: string; shopDeductions: string; partDayDeductions?: string; loanDeduction: string; leavePay: string
   uifEmployee: string; uifEmployer: string; otherDeductions: string
   grossPay: string; netPay: string
@@ -73,6 +73,10 @@ export default function PayslipPage() {
   const isContractor = worker.workerType === 'contractor'
   // Fuel-log day-rate worker (Alpheus): tlbReconSummary is set during import
   const isFuelLog = worker.payStructure === 'floor' && !!entry.tlbReconSummary
+  // Day bonus (per day worked on top of the normal day rate) — its own line, see calculatePayroll
+  const dayBonusPay  = parseFloat(entry.dayBonusPay ?? '0')
+  const dayBonusRate = parseFloat(worker.dayBonus ?? '0')
+  const dayBonusDays = dayBonusRate > 0 ? Math.round(dayBonusPay / dayBonusRate * 10) / 10 : 0
 
   // Sunday multiplier: employees always ×2 (BCEA s16); contractors only for Sundays marked "pay ×2"
   const sundayBase = worker.payStructure === 'hourly'
@@ -163,6 +167,7 @@ export default function PayslipPage() {
               {parseFloat(entry.basicPay) > 0 && (
                 <Row label={
                   worker.payStructure === 'hourly' ? `Basic pay (${entry.ordinaryHours} hrs)`
+                  : worker.payStructure === 'daily' && dayBonusPay > 0 ? `Normal pay (${entry.daysWorked} days × R${n2(parseFloat(worker.dailyRate ?? '0'))})`
                   : worker.payStructure === 'daily' ? `Basic pay (${entry.daysWorked} days)`
                   : isFuelLog
                     ? `Day-rate wages (${entry.daysWorked} weekday${parseInt(entry.daysWorked) !== 1 ? 's' : ''})`
@@ -175,7 +180,9 @@ export default function PayslipPage() {
                     ? `Saturday pay (${entry.saturdayHours} hrs)`
                     : isFuelLog
                       ? `Saturday (${entry.saturdayDays} day${parseInt(entry.saturdayDays) !== 1 ? 's' : ''})`
-                      : `Saturday on-site (${entry.saturdayDays} day(s))`
+                      : worker.payStructure === 'daily' && dayBonusPay > 0
+                        ? `Saturday (${entry.saturdayDays} day${parseFloat(entry.saturdayDays) !== 1 ? 's' : ''} × R${n2(parseFloat(worker.dailyRate ?? '0'))})`
+                        : `Saturday on-site (${entry.saturdayDays} day(s))`
                 } value={entry.saturdayPay} />
               )}
               {parseFloat(entry.sundayPay)       > 0 && (
@@ -187,6 +194,9 @@ export default function PayslipPage() {
               {parseFloat(entry.phPay)          > 0 && <Row label="Public holiday pay (× 2.0)"  value={entry.phPay} />}
               {parseFloat(entry.leavePay ?? '0') > 0 && (
                 <Row label={`Annual leave pay (${entry.annualLeaveDaysTaken} day${parseFloat(entry.annualLeaveDaysTaken) !== 1 ? 's' : ''})`} value={entry.leavePay} />
+              )}
+              {dayBonusPay > 0 && (
+                <Row label={`Bonus (${n2(dayBonusDays)} day${dayBonusDays !== 1 ? 's' : ''} × R${n2(dayBonusRate)})`} value={dayBonusPay} />
               )}
               {parseFloat(entry.bonus)           > 0 && <Row label="Bonus"                       value={entry.bonus} />}
               {parseFloat(entry.otherAdditions)  > 0 && <Row label="Other additions"             value={entry.otherAdditions} />}

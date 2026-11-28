@@ -16,10 +16,11 @@ type Worker = {
   department: string | null; position: string | null
   hoursPerLeaveDay?: string | null
   leaveDayRate?: string | null
+  dayBonus?: string | null
 }
 type Run = { id: number; periodStart: string; periodEnd: string; status: string }
 type RunWorker = { id: number; name: string }
-type Entry = { markedReady: boolean; markedReadyAt: string | null }
+type Entry = { markedReady: boolean; markedReadyAt: string | null; dayBonusOff?: boolean }
 type Day = {
   date: string; dayType: string; holidayName: string | null
   id: number | null; hoursWorked: string | null; absent: boolean
@@ -208,6 +209,15 @@ export default function AttendancePage() {
     }).catch(() => {/* fire and forget */})
   }
 
+
+  async function setDayBonus(on: boolean) {
+    setEntry(prev => prev ? { ...prev, dayBonusOff: !on } : prev)
+    await fetch(`/api/payroll/${runId}/entries-by-worker/${workerId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dayBonusOff: !on }),
+    })
+  }
 
   async function savePayroll() {
     setMarkingSaved(true)
@@ -411,7 +421,15 @@ export default function AttendancePage() {
     ? annualLeaveDays * (parseFloat(worker.hoursPerLeaveDay ?? '') || parseFloat(worker.stdHoursPerDay ?? '') || 8) * parseFloat(worker.hourlyRate ?? '0')
     : worker.payStructure === 'daily' ? annualLeaveDays * parseFloat(worker.dailyRate ?? '0') : 0
 
-  const grossPay = round2(attendanceGross + saturdayExtra + leavePayEst)
+  // Day bonus — same rule as calculatePayroll: per paid day worked, not leave; off for the run in quiet months
+  const dayBonusRate = worker.payStructure === 'daily' ? (parseFloat(worker.dayBonus ?? '') || 0) : 0
+  const dayBonusDays = dayBonusRate > 0
+    ? days.filter(d => !d.absent && !(timesheetMode && d.source !== 'photo_timesheet') && dayAmt(worker, d) > 0).length
+    : 0
+  const dayBonusOn  = !entry?.dayBonusOff
+  const dayBonusEst = dayBonusOn ? round2(dayBonusDays * dayBonusRate) : 0
+
+  const grossPay = round2(attendanceGross + saturdayExtra + leavePayEst + dayBonusEst)
   const totalDeds = round2(totalAdvances + totalShop + totalPartDay + loanTotal)
 
   const pendingPH = days.filter(d => d.dayType === 'public_holiday' && !d.absent && d.phDoubleConfirmed === null && worker.workerType === 'employee')
@@ -1015,6 +1033,19 @@ export default function AttendancePage() {
             )}
             {saturdayExtra > 0 && (
               <SummaryRow label="Saturday top-ups" value={fmt(saturdayExtra)} />
+            )}
+            {dayBonusRate > 0 && (
+              <>
+                <SummaryRow label={`Bonus (${dayBonusDays} day${dayBonusDays !== 1 ? 's' : ''} × R${dayBonusRate})`}
+                  value={dayBonusOn ? fmt(dayBonusEst) : 'off'} />
+                {!isLocked && (
+                  <label className="flex items-center gap-2 text-xs text-gray-500">
+                    <input type="checkbox" checked={dayBonusOn} onChange={e => setDayBonus(e.target.checked)}
+                      className="accent-gray-800" />
+                    Pay day bonus this run (untick for a quiet month — normal rate only)
+                  </label>
+                )}
+              </>
             )}
             {leavePayEst > 0 && (
               <SummaryRow label={`Annual leave pay (${annualLeaveDays} day${annualLeaveDays !== 1 ? 's' : ''})`} value={fmt(leavePayEst)} />

@@ -13,7 +13,7 @@ type Worker = {
     bankName: string | null; bankAccount: string | null; active: boolean
     startDate: string | null; notes: string | null
     leaveMethod: string | null; leaveStartDate: string | null; hoursPerLeaveDay: string | null
-    leaveDayRate: string | null
+    leaveDayRate: string | null; dayBonus: string | null
   }
   entity: Entity
 }
@@ -30,7 +30,7 @@ const blank = {
   hourlyRate: '', stdHoursPerDay: '6.5',
   dailyRate: '', floorSalary: '', saturdayRate: '',
   department: '', position: '', startDate: '', notes: '',
-  leaveMethod: '', leaveStartDate: '', hoursPerLeaveDay: '8', leaveDayRate: '',
+  leaveMethod: '', leaveStartDate: '', hoursPerLeaveDay: '8', leaveDayRate: '', dayBonus: '',
 }
 
 export default function WorkersPage() {
@@ -71,7 +71,7 @@ export default function WorkersPage() {
       department: w.department ?? '', position: w.position ?? '',
       startDate: w.startDate ?? '', notes: w.notes ?? '',
       leaveMethod: w.leaveMethod ?? '', leaveStartDate: w.leaveStartDate ?? '',
-      hoursPerLeaveDay: w.hoursPerLeaveDay ?? '8', leaveDayRate: w.leaveDayRate ?? '',
+      hoursPerLeaveDay: w.hoursPerLeaveDay ?? '8', leaveDayRate: w.leaveDayRate ?? '', dayBonus: w.dayBonus ?? '',
     })
     setError(''); setShowForm(true)
   }
@@ -238,10 +238,17 @@ export default function WorkersPage() {
                   </div>
                 )}
                 {form.payStructure === 'daily' && (
-                  <div>
-                    <label className={lbl}>Daily Rate (R) *</label>
-                    <input type="number" step="0.01" className={inp} value={form.dailyRate}
-                      onChange={e => s('dailyRate', e.target.value)} required />
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={lbl}>Daily Rate (R) * — normal</label>
+                      <input type="number" step="0.01" className={inp} value={form.dailyRate}
+                        onChange={e => s('dailyRate', e.target.value)} required />
+                    </div>
+                    <div>
+                      <label className={lbl}>Day bonus (R/day worked)</label>
+                      <input type="number" step="0.01" className={inp} value={form.dayBonus}
+                        placeholder="None" onChange={e => s('dayBonus', e.target.value)} />
+                    </div>
                   </div>
                 )}
                 {form.payStructure === 'floor' && (
