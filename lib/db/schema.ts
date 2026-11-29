@@ -1,6 +1,6 @@
 import {
   pgTable, serial, text, integer, numeric, boolean,
-  timestamp, date, pgEnum, unique,
+  timestamp, date, pgEnum, unique, jsonb,
 } from 'drizzle-orm/pg-core'
 
 // ── Unchanged enums ───────────────────────────────────────────────────────────
@@ -730,4 +730,102 @@ export const transferSettings = pgTable('transfer_settings', {
   maxPassengers: integer('max_passengers').notNull().default(4),
 
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
+})
+
+// ── Budget tracker (cash-flow budget vs actual) ───────────────────────────────
+// Moved here from the claude.ai "Kanaan Budget Tracker" artifact (2026-11) so the
+// monthly budget agent can read and write it through /api/mcp. Budgets and actuals are
+// month-keyed maps ('YYYY-MM' -> rand), the same shape the artifact used, so a budget
+// that spans a new set of months needs no schema change.
+
+/** 'YYYY-MM' -> amount in rand. */
+export type MonthAmounts = Record<string, number>
+
+export const budgetSectionEnum = pgEnum('budget_section', ['in', 'pay', 'fix', 'cap'])
+
+export const budgetPlans = pgTable('budget_plans', {
+  id:              serial('id').primaryKey(),
+  key:             text('key').notNull().unique(),          // 'kanaan'
+  title:           text('title').notNull(),
+  source:          text('source'),                          // the spreadsheet it came from
+  months:          jsonb('months').$type<string[]>().notNull().default([]),
+  cashMonths:      jsonb('cash_months').$type<string[]>().notNull().default([]),
+  opening:         jsonb('opening').$type<MonthAmounts>().notNull().default({}),
+  openingNote:     text('opening_note'),
+  fx:              numeric('fx', { precision: 10, scale: 4 }),
+  capexAllocation: jsonb('capex_allocation').$type<MonthAmounts>().notNull().default({}),
+  // Wealth Plan link: occupancy targets, ADR, capacity, monthly contribution
+  wealthPlan:      jsonb('wealth_plan').$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt:       timestamp('updated_at').notNull().defaultNow(),
+})
+
+export const budgetLines = pgTable('budget_lines', {
+  id:      serial('id').primaryKey(),
+  planId:  integer('plan_id').notNull().references(() => budgetPlans.id, { onDelete: 'cascade' }),
+  key:     text('key').notNull(),                           // 'lodge', 'g250', 'tevele' …
+  label:   text('label').notNull(),
+  section: budgetSectionEnum('section').notNull(),          // in = cash in; the rest are cash out
+  sort:    integer('sort').notNull().default(0),
+  budget:  jsonb('budget').$type<MonthAmounts>().notNull().default({}),
+}, t => [unique('budget_lines_plan_key_unique').on(t.planId, t.key)])
+
+export const budgetCapexItems = pgTable('budget_capex_items', {
+  id:       serial('id').primaryKey(),
+  planId:   integer('plan_id').notNull().references(() => budgetPlans.id, { onDelete: 'cascade' }),
+  key:      text('key').notNull(),                          // 'c5' … 'c24'
+  label:    text('label').notNull(),
+  category: text('category'),
+  sort:     integer('sort').notNull().default(0),
+  budget:   jsonb('budget').$type<MonthAmounts>().notNull().default({}),
+}, t => [unique('budget_capex_items_plan_key_unique').on(t.planId, t.key)])
+
+// One row per month. `values` is keyed by budget line key, `capex` by capex item key.
+// status 'provisional' marks a month whose books are not complete yet.
+export const budgetActuals = pgTable('budget_actuals', {
+  id:        serial('id').primaryKey(),
+  planId:    integer('plan_id').notNull().references(() => budgetPlans.id, { onDelete: 'cascade' }),
+  month:     text('month').notNull(),                       // 'YYYY-MM'
+  values:    jsonb('values').$type<MonthAmounts>().notNull().default({}),
+  capex:     jsonb('capex').$type<MonthAmounts>().notNull().default({}),
+  bankEnd:   numeric('bank_end', { precision: 14, scale: 2 }),
+  note:      text('note'),
+  status:    text('status').notNull().default('final'),   // 'final' | 'provisional'
+  source:    text('source'),                                // 'manual' | 'agent' | 'import'
+  updatedBy: text('updated_by'),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+}, t => [unique('budget_actuals_plan_month_unique').on(t.planId, t.month)])
+
+// The approved rules for turning source data into budget lines - the monthly agent
+// reads these instead of re-deciding each month, and flags anything not covered.
+// sourceSystem: 'qbo_account' (sourceRef = QBO account id), 'hub_worker' (worker name),
+// 'hub_fuel' (vehicle), 'rule' (a free-text rule that spans several sources).
+export const budgetMappings = pgTable('budget_mappings', {
+  id:           serial('id').primaryKey(),
+  planId:       integer('plan_id').notNull().references(() => budgetPlans.id, { onDelete: 'cascade' }),
+  sourceSystem: text('source_system').notNull(),
+  sourceRef:    text('source_ref').notNull(),
+  sourceName:   text('source_name'),
+  targetKind:   text('target_kind').notNull(),              // 'line' | 'capex' | 'exclude' | 'split'
+  targetKey:    text('target_key'),                         // line/capex key; null for exclude/split
+  rule:         text('rule'),                               // how, when it isn't a straight mapping
+  active:       boolean('active').notNull().default(true),
+  updatedAt:    timestamp('updated_at').notNull().defaultNow(),
+}, t => [unique('budget_mappings_plan_source_unique').on(t.planId, t.sourceSystem, t.sourceRef)])
+
+// Cash Input sheet: money in or out that never touches QuickBooks or the rest of the
+// Hub - cash wages, a bowser fill paid personally, cash from a guest. Each entry is
+// tagged to a budget line or capex item so the monthly run can add it to the actuals.
+export const cashInputs = pgTable('cash_inputs', {
+  id:          serial('id').primaryKey(),
+  planId:      integer('plan_id').notNull().references(() => budgetPlans.id, { onDelete: 'cascade' }),
+  entryDate:   date('entry_date').notNull(),
+  description: text('description').notNull(),
+  direction:   text('direction').notNull(),                // 'in' | 'out'
+  amount:      numeric('amount', { precision: 12, scale: 2 }).notNull(), // always positive
+  targetKind:  text('target_kind').notNull(),              // 'line' | 'capex'
+  targetKey:   text('target_key').notNull(),
+  paidBy:      text('paid_by').notNull().default('cash'),  // 'cash' | 'anneli' | 'matthew' | 'other'
+  notes:       text('notes'),
+  createdBy:   text('created_by'),
+  createdAt:   timestamp('created_at').notNull().defaultNow(),
 })

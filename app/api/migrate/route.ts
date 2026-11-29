@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { neon } from '@neondatabase/serverless'
+import { BUDGET_TRACKER_SQL } from '@/lib/db/budget-migration'
 
 export async function POST() {
   const sql = neon(process.env.POSTGRES_URL!)
@@ -78,6 +79,10 @@ export async function POST() {
   await sql`DO $$ BEGIN
     ALTER TABLE "attendance_days" ADD CONSTRAINT "attendance_days_worker_run_date_unique" UNIQUE("worker_id","run_id","date");
   EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL; END $$`
+
+  // 0027: budget tracker (drizzle/0027_budget_tracker.sql). neon() runs one statement
+  // per call, so the file is split on its statement boundaries rather than sent whole.
+  for (const statement of BUDGET_TRACKER_SQL) await sql.query(statement)
 
   return NextResponse.json({ ok: true })
 }

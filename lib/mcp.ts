@@ -1,0 +1,182 @@
+import { timingSafeEqual } from 'crypto'
+import {
+  BudgetError, fuelUsage, getActuals, getPlan, listCashInputs, listMappings, payrollByWorker,
+  totalCashInputs, upsertActuals,
+} from '@/lib/budget'
+
+// A minimal MCP server (Streamable HTTP, stateless, JSON responses only) for the monthly
+// budget agent. Stateless means every POST stands alone: there is no session id and no
+// SSE stream, which the spec allows and which suits a serverless function. Managed
+// Agents connects with `Authorization: Bearer <MCP_API_TOKEN>` from its vault.
+
+export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
+const SERVER_INFO = { name: 'kanaan-hub', version: '1.0.0' }
+const INSTRUCTIONS =
+  'Kanaan Hub: cash-flow budget tracker for Kanaan Guest Farm (Simba Ventures), plus the Hub data ' +
+  'the monthly budget run needs (gross payroll per worker, bowser fuel usage, cash inputs). Read ' +
+  'list_mappings before mapping anything: it holds the rules the owner approved. Amounts are ZAR.'
+
+export function checkMcpAuth(header: string | null): boolean {
+  const expected = process.env.MCP_API_TOKEN
+  if (!expected || !header?.startsWith('Bearer ')) return false
+  const got = Buffer.from(header.slice(7))
+  const want = Buffer.from(expected)
+  return got.length === want.length && timingSafeEqual(got, want)
+}
+
+type Json = Record<string, unknown>
+type Tool = {
+  name: string
+  title: string
+  description: string
+  inputSchema: Json
+  annotations: { readOnlyHint: boolean; destructiveHint?: boolean; idempotentHint?: boolean }
+  run: (args: Json) => Promise<unknown>
+}
+
+const month = { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$', description: "Month as 'YYYY-MM'" }
+const amounts = (what: string) => ({
+  type: 'object',
+  description: `${what} -> amount in rand (positive). null removes a figure.`,
+  additionalProperties: { type: ['number', 'null'] },
+})
+
+export const TOOLS: Tool[] = [
+  {
+    name: 'get_budget_plan',
+    title: 'Budget plan',
+    description: 'The cash-flow budget: lines (key, label, section in/pay/fix/cap, monthly budget), capex items, capex allocation, opening balance and Wealth Plan targets.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: () => getPlan(),
+  },
+  {
+    name: 'get_actuals',
+    title: 'Recorded actuals',
+    description: 'Actuals already recorded in the tracker, one entry per month (values by line key, capex by item key, bankEnd, note, status). Omit month for all months.',
+    inputSchema: { type: 'object', properties: { month }, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => getActuals(undefined, a.month as string | undefined),
+  },
+  {
+    name: 'list_mappings',
+    title: 'Approved mapping rules',
+    description: 'The owner-approved rules for turning QuickBooks accounts, Hub workers and fuel into budget lines and capex items. Apply these; flag anything they do not cover instead of guessing.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: () => listMappings(),
+  },
+  {
+    name: 'get_payroll',
+    title: 'Gross payroll by worker',
+    description: 'Gross pay per worker for payroll runs ending in the month (all Hub entities), the budget line each worker maps to, totals per line, draft runs and unmapped workers. Use gross, not net.',
+    inputSchema: { type: 'object', properties: { month }, required: ['month'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => payrollByWorker(a.month as string),
+  },
+  {
+    name: 'get_fuel_usage',
+    title: 'Bowser fuel usage',
+    description: 'Diesel drawn from the bowser in the month, by vehicle (litres and cost at the rate captured on each fill), plus bulk deliveries. TLB usage feeds tlbfuel; Bakkie/Hilux feeds diesel.',
+    inputSchema: { type: 'object', properties: { month }, required: ['month'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => fuelUsage(a.month as string),
+  },
+  {
+    name: 'get_cash_inputs',
+    title: 'Cash inputs',
+    description: 'Money in or out that never went through QuickBooks (Cash Input page), each tagged to a budget line or capex item, with totals per target. Add these to the month\'s QuickBooks figures.',
+    inputSchema: { type: 'object', properties: { month }, required: ['month'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: async a => {
+      const rows = await listCashInputs(a.month as string)
+      return { entries: rows, totals: totalCashInputs(rows)[a.month as string] ?? { values: {}, capex: {} } }
+    },
+  },
+  {
+    name: 'write_actuals',
+    title: 'Write a month of actuals',
+    description:
+      'Record actuals for one month. values are keyed by budget line key, capex by capex item key (see get_budget_plan); unknown keys are rejected. ' +
+      'By default figures merge into what is stored; set replace=true to replace the month\'s values and capex wholesale. ' +
+      "Set status 'provisional' while the month's books are incomplete. The 'capex' line is calculated from the capex items; " +
+      'do not send it in values. Returns what changed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        month,
+        values: amounts('Budget line key'),
+        capex: amounts('Capex item key'),
+        bank_end: { type: ['number', 'null'], description: 'Bank and cash at month end' },
+        note: { type: ['string', 'null'], description: 'Notes for the month: sources, gaps, open questions' },
+        status: { type: 'string', enum: ['final', 'provisional'] },
+        replace: { type: 'boolean', default: false },
+      },
+      required: ['month'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: a => upsertActuals({
+      month: a.month as string,
+      values: a.values as Record<string, number | null> | undefined,
+      capex: a.capex as Record<string, number | null> | undefined,
+      bankEnd: a.bank_end as number | null | undefined,
+      note: a.note as string | null | undefined,
+      status: a.status as 'final' | 'provisional' | undefined,
+      replace: a.replace as boolean | undefined,
+      source: 'agent',
+      updatedBy: 'budget-agent (mcp)',
+    }),
+  },
+]
+
+export type RpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: string; params?: Json }
+type RpcResponse = { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
+
+const ok = (id: RpcRequest['id'], result: unknown): RpcResponse => ({ jsonrpc: '2.0', id: id ?? null, result })
+const fail = (id: RpcRequest['id'], code: number, message: string): RpcResponse => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
+
+/** Handles one JSON-RPC message. Returns null for notifications (no reply is sent). */
+export async function handleRpc(msg: RpcRequest): Promise<RpcResponse | null> {
+  if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(msg?.id, -32600, 'Invalid Request')
+  const isNotification = msg.id === undefined
+  if (isNotification) return null
+
+  switch (msg.method) {
+    case 'initialize': {
+      const requested = String(msg.params?.protocolVersion ?? '')
+      return ok(msg.id, {
+        protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+        instructions: INSTRUCTIONS,
+      })
+    }
+    case 'ping':
+      return ok(msg.id, {})
+    case 'tools/list':
+      return ok(msg.id, { tools: TOOLS.map(({ run: _run, ...t }) => t) })
+    case 'tools/call': {
+      const tool = TOOLS.find(t => t.name === msg.params?.name)
+      if (!tool) return fail(msg.id, -32602, `Unknown tool: ${String(msg.params?.name)}`)
+      try {
+        const result = await tool.run((msg.params?.arguments as Json) ?? {})
+        return ok(msg.id, {
+          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          structuredContent: Array.isArray(result) ? { items: result } : result,
+          isError: false,
+        })
+      } catch (e) {
+        // Input problems go back to the model as a tool error it can read and fix;
+        // anything else is a server fault.
+        if (e instanceof BudgetError) {
+          return ok(msg.id, { content: [{ type: 'text', text: e.message }], isError: true })
+        }
+        console.error('[mcp] tool failed', tool.name, e)
+        return ok(msg.id, { content: [{ type: 'text', text: `Internal error running ${tool.name}` }], isError: true })
+      }
+    }
+    default:
+      return fail(msg.id, -32601, `Method not found: ${msg.method}`)
+  }
+}
