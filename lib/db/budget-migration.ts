@@ -104,3 +104,9 @@ export const QBO_CONNECTIONS_SQL: string[] = [
   CONSTRAINT "qbo_connections_realm_id_unique" UNIQUE("realm_id")
 )`,
 ]
+
+// drizzle/0029_budget_report.sql
+export const BUDGET_REPORT_SQL: string[] = [
+  `ALTER TABLE "budget_actuals" ADD COLUMN IF NOT EXISTS "report" text`,
+  `ALTER TABLE "budget_actuals" ADD COLUMN IF NOT EXISTS "report_at" timestamp`,
+]

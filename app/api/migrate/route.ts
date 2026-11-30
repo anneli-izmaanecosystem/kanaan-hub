@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { neon } from '@neondatabase/serverless'
-import { BUDGET_TRACKER_SQL, QBO_CONNECTIONS_SQL } from '@/lib/db/budget-migration'
+import { BUDGET_REPORT_SQL, BUDGET_TRACKER_SQL, QBO_CONNECTIONS_SQL } from '@/lib/db/budget-migration'
 
 export async function POST() {
   const sql = neon(process.env.POSTGRES_URL!)
@@ -85,6 +85,8 @@ export async function POST() {
   for (const statement of BUDGET_TRACKER_SQL) await sql.query(statement)
   // 0028: QuickBooks connection (drizzle/0028_qbo_connections.sql)
   for (const statement of QBO_CONNECTIONS_SQL) await sql.query(statement)
+  // 0029: budget agent report (drizzle/0029_budget_report.sql)
+  for (const statement of BUDGET_REPORT_SQL) await sql.query(statement)
 
   return NextResponse.json({ ok: true })
 }

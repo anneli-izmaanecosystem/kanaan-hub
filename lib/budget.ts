@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm'
 import {
   db, budgetPlans, budgetLines, budgetCapexItems, budgetActuals, budgetMappings, cashInputs,
-  payrollEntries, payrollRuns, workers, entities, fuelFills, fuelPurchases,
+  payrollEntries, payrollRuns, workers, entities, fuelFills, fuelPurchases, bookings, bookingRooms, rooms,
   type MonthAmounts,
 } from '@/lib/db'
 
@@ -57,7 +57,22 @@ function shapeActual(a: typeof budgetActuals.$inferSelect) {
   return {
     month: a.month, values: a.values, capex: a.capex, bankEnd: num(a.bankEnd),
     note: a.note, status: a.status, source: a.source, updatedBy: a.updatedBy, updatedAt: a.updatedAt,
+    report: a.report, reportAt: a.reportAt,
   }
+}
+
+/** Stores the budget agent's report for a month (Markdown), shown on the Budget page. */
+export async function saveReport(month: string, report: string, key = DEFAULT_PLAN) {
+  assertMonth(month)
+  if (typeof report !== 'string' || !report.trim()) throw new BudgetError('report must be non-empty Markdown text')
+  if (report.length > 100_000) throw new BudgetError('report is too long (max 100 000 characters)')
+  const plan = await getPlanRow(key)
+  const now = new Date()
+  const [row] = await db.insert(budgetActuals)
+    .values({ planId: plan.id, month, report, reportAt: now, source: 'agent', updatedBy: 'budget-agent (mcp)', updatedAt: now, status: 'provisional' })
+    .onConflictDoUpdate({ target: [budgetActuals.planId, budgetActuals.month], set: { report, reportAt: now } })
+    .returning({ month: budgetActuals.month, reportAt: budgetActuals.reportAt })
+  return { month: row.month, savedAt: row.reportAt, characters: report.length }
 }
 
 export async function getActuals(key = DEFAULT_PLAN, month?: string) {
@@ -289,4 +304,45 @@ export async function deleteCashInput(id: number, key = DEFAULT_PLAN) {
   const [row] = await db.delete(cashInputs).where(and(eq(cashInputs.id, id), eq(cashInputs.planId, plan.id))).returning()
   if (!row) throw new BudgetError('Cash input not found', 404)
   return row
+}
+
+const VAT_RATE = 0.15
+
+/**
+ * Lodge income from the CRM (Hub bookings): non-cancelled stays checking in during the
+ * month, valued excl VAT (booking values are usually VAT-inclusive). Unpaid quotes are
+ * counted but shown separately, since a quote that was never paid may not have happened.
+ * Also gives occupied room-nights (rooms x nights) and guest-nights (guests x nights); the
+ * Wealth Plan's capacity and occupancy targets are in guest-nights.
+ */
+export async function lodgeIncome(month: string) {
+  const { start, end } = monthRange(assertMonth(month))
+  const rows = await db.select({
+    id: bookings.id, guest: bookings.guestName, checkIn: bookings.checkIn, checkOut: bookings.checkOut,
+    nights: bookings.nights, adults: bookings.adults, children: bookings.children,
+    total: bookings.totalAmount, vatIncluded: bookings.vatIncluded,
+    commission: bookings.commissionAmount, status: bookings.status, source: bookings.source,
+    rooms: sql<string>`coalesce((select string_agg(r.name, ', ' order by r.name) from ${bookingRooms} br join ${rooms} r on r.id = br.room_id where br.booking_id = "bookings"."id"), '')`,
+    roomCount: sql<number>`greatest((select count(*) from ${bookingRooms} br where br.booking_id = "bookings"."id"), 1)::int`,
+  }).from(bookings)
+    .where(sql`${bookings.checkIn} between ${start} and ${end} and ${bookings.status} <> 'cancelled'`)
+    .orderBy(asc(bookings.checkIn), asc(bookings.id))
+
+  const stays = rows.map(r => {
+    const total = Number(r.total)
+    const exVat = round2(r.vatIncluded ? total / (1 + VAT_RATE) : total)
+    return { ...r, total, exVat, commission: r.commission == null ? null : Number(r.commission), roomNights: r.nights * r.roomCount, guestNights: r.nights * (r.adults + r.children) }
+  })
+  const sumEx = (xs: typeof stays) => round2(xs.reduce((s, x) => s + x.exVat, 0))
+  const unpaid = stays.filter(s => s.status === 'unpaid_quoted')
+  return {
+    month, basis: 'stays checking in during the month, excl VAT, cancelled excluded',
+    lodgeIncomeExVat: sumEx(stays),
+    unpaidQuotesExVat: sumEx(unpaid), unpaidQuotes: unpaid.length,
+    otaCommissionInclVat: round2(stays.reduce((s, x) => s + (x.commission ?? 0), 0)),
+    bookings: stays.length,
+    roomNights: stays.reduce((s, x) => s + x.roomNights, 0),
+    guestNights: stays.reduce((s, x) => s + x.guestNights, 0),
+    stays,
+  }
 }

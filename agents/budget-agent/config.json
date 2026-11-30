@@ -1,0 +1,42 @@
+{
+  "_comment": "Managed Agents config for the Kanaan monthly budget agent. Applied by scripts/setup-budget-agent.ts; resource IDs are kept in ids.json. The system prompt is system-prompt.md.",
+  "agent": {
+    "name": "Kanaan budget agent",
+    "description": "Monthly cash-flow budget vs actual for Kanaan Guest Farm: reads QuickBooks (read-only) and Kanaan Hub, writes the month's actuals and a report to the Hub.",
+    "model": { "id": "claude-opus-5-5", "effort": "high" },
+    "mcp_servers": [
+      { "type": "url", "name": "kanaan-hub", "url": "https://kanaan-hub.vercel.app/api/mcp" }
+    ],
+    "tools": [
+      {
+        "type": "agent_toolset_20260401",
+        "default_config": { "enabled": true, "permission_policy": { "type": "auto" } },
+        "configs": [
+          { "name": "web_fetch", "enabled": false },
+          { "name": "web_search", "enabled": false }
+        ]
+      },
+      {
+        "type": "mcp_toolset",
+        "mcp_server_name": "kanaan-hub",
+        "default_config": { "permission_policy": { "type": "always_allow" } }
+      }
+    ]
+  },
+  "environment": {
+    "name": "kanaan-budget-agent",
+    "config": { "type": "cloud", "networking": { "type": "limited", "allow_mcp_servers": true } }
+  },
+  "vault": { "display_name": "Kanaan budget agent" },
+  "credential": {
+    "display_name": "Kanaan Hub MCP token",
+    "mcp_server_url": "https://kanaan-hub.vercel.app/api/mcp",
+    "token_env": "MCP_API_TOKEN"
+  },
+  "deployment": {
+    "name": "Kanaan monthly budget run",
+    "schedule": { "type": "cron", "expression": "0 7 10 * *", "timezone": "Africa/Johannesburg" },
+    "message": "Run the monthly budget update: process the month that just ended, redo any months still provisional, write the actuals and save the report.",
+    "budget": { "type": "limit", "max_list_cost": { "amount": "1500", "currency": "USD" } }
+  }
+}

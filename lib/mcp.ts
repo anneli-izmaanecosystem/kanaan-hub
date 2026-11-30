@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'crypto'
 import {
-  BudgetError, fuelUsage, getActuals, getPlan, listCashInputs, listMappings, payrollByWorker,
-  totalCashInputs, upsertActuals,
+  BudgetError, fuelUsage, getActuals, getPlan, listCashInputs, listMappings, lodgeIncome, payrollByWorker,
+  saveReport, totalCashInputs, upsertActuals,
 } from '@/lib/budget'
 import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
 
@@ -88,6 +88,14 @@ export const TOOLS: Tool[] = [
     run: a => fuelUsage(a.month as string),
   },
   {
+    name: 'get_lodge_income',
+    title: 'Lodge income from the CRM',
+    description: 'Lodge income for the month from Hub bookings (the CRM): non-cancelled stays checking in during the month, excl VAT, with unpaid quotes shown separately, OTA commission, and occupied room-nights for occupancy. This is the source of the lodge line.',
+    inputSchema: { type: 'object', properties: { month }, required: ['month'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => lodgeIncome(a.month as string),
+  },
+  {
     name: 'get_cash_inputs',
     title: 'Cash inputs',
     description: 'Money in or out that never went through QuickBooks (Cash Input page), each tagged to a budget line or capex item, with totals per target. Add these to the month\'s QuickBooks figures.',
@@ -149,6 +157,18 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
     annotations: { readOnlyHint: true },
     run: a => qboQuery(a.query as string),
+  },
+  {
+    name: 'save_report',
+    title: 'Save the month report',
+    description: "Store the month's budget report (Markdown) in the Hub, shown with the month on the Budget page. Replaces any earlier report for that month. Write it after write_actuals.",
+    inputSchema: {
+      type: 'object',
+      properties: { month, report: { type: 'string', description: 'The report in Markdown' } },
+      required: ['month', 'report'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: a => saveReport(a.month as string, a.report as string),
   },
   {
     name: 'write_actuals',

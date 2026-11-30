@@ -791,6 +791,8 @@ export const budgetActuals = pgTable('budget_actuals', {
   note:      text('note'),
   status:    text('status').notNull().default('final'),   // 'final' | 'provisional'
   source:    text('source'),                                // 'manual' | 'agent' | 'import'
+  report:    text('report'),                                // the budget agent's month report (Markdown)
+  reportAt:  timestamp('report_at'),
   updatedBy: text('updated_by'),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 }, t => [unique('budget_actuals_plan_month_unique').on(t.planId, t.month)])

@@ -12,6 +12,7 @@ type CapexItem = { key: string; label: string; category: string | null; budget: 
 type Actual = {
   month: string; values: Amounts; capex: Amounts; bankEnd: number | null
   note: string | null; status: 'final' | 'provisional'; source: string | null; updatedBy: string | null; updatedAt: string
+  report?: string | null; reportAt?: string | null
 }
 type Budget = {
   plan: { title: string; source: string | null; months: string[]; cashMonths?: string[]; opening: Amounts; openingNote: string | null; capexAllocation: Amounts; updatedAt: string }
@@ -449,6 +450,17 @@ export default function BudgetPage() {
           {act && <p className="text-xs text-gray-400">Last updated by {act.updatedBy ?? act.source ?? 'unknown'} · {new Date(act.updatedAt).toLocaleString('en-ZA')}</p>}
         </div>
       </div>
+
+      {/* The budget agent's report for the month */}
+      {act?.report && (
+        <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-gray-100 px-5 py-3">
+            <h2 className="text-sm font-semibold text-gray-900">Agent report · {monthLabel(sel)}</h2>
+            {act.reportAt && <span className="text-xs text-gray-400">Written {new Date(act.reportAt).toLocaleString('en-ZA')}</span>}
+          </div>
+          <div className="max-h-[32rem] overflow-y-auto whitespace-pre-wrap px-5 py-4 text-sm leading-relaxed text-gray-700">{act.report}</div>
+        </div>
+      )}
 
       {/* Six-month run */}
       <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm">
