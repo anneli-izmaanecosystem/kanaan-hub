@@ -86,10 +86,12 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
+    const tid = res.headers.get('intuit_tid')
+    console.error('[qbo] token request failed', { grant: body.grant_type, status: res.status, error: data.error ?? null, intuit_tid: tid })
     // invalid_grant: the refresh token (or auth code) is no longer valid - revoked in
     // QuickBooks, expired, or already used. Nothing to retry; the user must reconnect.
     if (data.error === 'invalid_grant') throw new InvalidGrantError()
-    throw new QboError(`Intuit token request failed: ${data.error ?? res.status}${data.error_description ? ` (${data.error_description})` : ''}`)
+    throw new QboError(`Intuit token request failed: ${data.error ?? res.status}${data.error_description ? ` (${data.error_description})` : ''}${tid ? ` (intuit_tid ${tid})` : ''}`)
   }
   return data as TokenResponse
 }
@@ -178,7 +180,11 @@ export async function qboGet<T = unknown>(path: string, params: Record<string, s
     const data = await res.json().catch(() => null)
     if (!res.ok) {
       const fault = data?.Fault?.Error?.[0]
-      throw new QboError(`QuickBooks ${res.status}: ${fault ? `${fault.Message}${fault.Detail ? ` - ${fault.Detail}` : ''}` : res.statusText}`, res.status === 400 ? 400 : 502)
+      const tid = res.headers.get('intuit_tid')
+      const message = `QuickBooks ${res.status}: ${fault ? `${fault.Message}${fault.Detail ? ` - ${fault.Detail}` : ''}` : res.statusText}${tid ? ` (intuit_tid ${tid})` : ''}`
+      // Logged with Intuit's transaction id so their support can trace the request.
+      console.error('[qbo] API error', { path, status: res.status, intuit_tid: tid, fault: data?.Fault ?? null })
+      throw new QboError(message, res.status === 400 ? 400 : 502)
     }
     return data as T
   }
