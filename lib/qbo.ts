@@ -23,6 +23,12 @@ export class QboError extends Error {
   constructor(message: string, readonly status = 502) { super(message) }
 }
 
+const RECONNECT = 'The QuickBooks connection is no longer valid. Reconnect it from the Budget page in Kanaan Hub.'
+
+class InvalidGrantError extends QboError {
+  constructor() { super(RECONNECT, 409) }
+}
+
 const apiBase = () =>
   process.env.QBO_ENVIRONMENT === 'sandbox'
     ? 'https://sandbox-quickbooks.api.intuit.com'
@@ -79,7 +85,12 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
     body: new URLSearchParams(body),
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new QboError(`Intuit token request failed: ${data.error ?? res.status}${data.error_description ? ` (${data.error_description})` : ''}`)
+  if (!res.ok) {
+    // invalid_grant: the refresh token (or auth code) is no longer valid - revoked in
+    // QuickBooks, expired, or already used. Nothing to retry; the user must reconnect.
+    if (data.error === 'invalid_grant') throw new InvalidGrantError()
+    throw new QboError(`Intuit token request failed: ${data.error ?? res.status}${data.error_description ? ` (${data.error_description})` : ''}`)
+  }
   return data as TokenResponse
 }
 
@@ -130,8 +141,21 @@ export async function getConnection(): Promise<Connection> {
 async function accessToken(conn: Connection, force = false): Promise<string> {
   if (!force && conn.accessExpiresAt.getTime() - Date.now() > REFRESH_MARGIN_MS) return decrypt(conn.accessToken)
   if (conn.refreshExpiresAt.getTime() <= Date.now())
-    throw new QboError('The QuickBooks connection has expired. Reconnect it from the Budget page in Kanaan Hub.', 409)
-  const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: decrypt(conn.refreshToken) })
+    throw new QboError(RECONNECT, 409)
+  let t: TokenResponse
+  try {
+    t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: decrypt(conn.refreshToken) })
+  } catch (e) {
+    if (e instanceof InvalidGrantError) {
+      // Another request may have just rotated the token; if the row moved on, use that.
+      const [fresh] = await db.select().from(qboConnections).where(eq(qboConnections.id, conn.id))
+      if (fresh && fresh.refreshToken !== conn.refreshToken && fresh.accessExpiresAt.getTime() > Date.now()) return decrypt(fresh.accessToken)
+      // Otherwise the grant is dead: mark it expired so the Budget page offers Reconnect.
+      await db.update(qboConnections).set({ refreshExpiresAt: new Date(), accessExpiresAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(qboConnections.id, conn.id), eq(qboConnections.refreshToken, conn.refreshToken)))
+    }
+    throw e
+  }
   const cols = tokenColumns(t)
   const updated = await db.update(qboConnections).set(cols)
     .where(and(eq(qboConnections.id, conn.id), eq(qboConnections.refreshToken, conn.refreshToken)))
