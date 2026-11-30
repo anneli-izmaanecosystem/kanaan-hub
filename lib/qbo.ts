@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto'
 import { and, asc, eq } from 'drizzle-orm'
 import { db, qboConnections } from '@/lib/db'
 
@@ -59,6 +59,36 @@ export function decrypt(stored: string) {
   const d = createDecipheriv('aes-256-gcm', key(), Buffer.from(iv, 'base64url'))
   d.setAuthTag(Buffer.from(tag, 'base64url'))
   return Buffer.concat([d.update(Buffer.from(ct, 'base64url')), d.final()]).toString('utf8')
+}
+
+// ── OAuth state (CSRF protection) ─────────────────────────────────────────────
+// The state is self-verifying instead of being matched against a cookie: a cookie set
+// on the way out was lost on the way back in, behind Clerk's handshake redirect on a
+// cross-site return from Intuit. It carries the signed-in user and the time, signed
+// with QBO_TOKEN_KEY, and is accepted only for that same user within 10 minutes.
+const STATE_TTL_MS = 10 * 60 * 1000
+
+function stateSignature(payload: string) {
+  return createHmac('sha256', key()).update(`qbo-state:${payload}`).digest('base64url')
+}
+
+export function createState(userId: string, now = Date.now()) {
+  const payload = Buffer.from(JSON.stringify({ u: userId, t: now, n: randomBytes(12).toString('base64url') })).toString('base64url')
+  return `${payload}.${stateSignature(payload)}`
+}
+
+/** Why a returned state was rejected, or null when it is good. */
+export function checkState(state: string | null, userId: string, now = Date.now()): string | null {
+  if (!state) return 'missing state'
+  const [payload, sig] = state.split('.')
+  if (!payload || !sig) return 'malformed state'
+  const expected = stateSignature(payload)
+  if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return 'bad signature'
+  let data: { u?: string; t?: number }
+  try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) } catch { return 'unreadable state' }
+  if (data.u !== userId) return 'different user'
+  if (typeof data.t !== 'number' || now - data.t > STATE_TTL_MS || data.t - now > 60_000) return 'expired state'
+  return null
 }
 
 // ── OAuth ─────────────────────────────────────────────────────────────────────
@@ -231,7 +261,9 @@ export type FlatRow = {
  */
 export function flattenReport(report: QboReport) {
   const cols = report.Columns?.Column ?? []
-  const titles = cols.map((c, i) => (i === 0 ? 'label' : c.ColTitle || c.MetaData?.find(m => m.Name === 'ColKey')?.Value || `col${i}`))
+  // The first column is each row's label (account name on P&L/Balance Sheet, the date on
+  // the General Ledger); it keeps its own title when it has one.
+  const titles = cols.map((c, i) => c.ColTitle || (i === 0 ? 'label' : c.MetaData?.find(m => m.Name === 'ColKey')?.Value || `col${i}`))
   const money = cols.map(c => c.ColType === 'Money')
   const rows: FlatRow[] = []
 
