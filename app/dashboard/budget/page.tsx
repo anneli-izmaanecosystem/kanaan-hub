@@ -63,6 +63,51 @@ function AmountInput({ value, onSave }: { value: number | null; onSave: (v: numb
   )
 }
 
+type QboStatus = {
+  configured: boolean; connected: boolean; companyName?: string | null; realmId?: string
+  reconnectBy?: string; expired?: boolean
+}
+
+const QBO_RESULT: Record<string, string> = {
+  connected: 'QuickBooks connected.',
+  denied: 'QuickBooks access was not approved.',
+  invalid: 'The QuickBooks connection could not be verified. Please try again.',
+  failed: 'Connecting QuickBooks failed. Please try again.',
+}
+
+/** QuickBooks connection for the budget agent's read-only QBO tools. */
+function QuickBooksConnection() {
+  const [status, setStatus] = useState<QboStatus | null>(null)
+  const [result, setResult] = useState('')
+  useEffect(() => {
+    getJson<QboStatus>('/api/qbo/status').then(setStatus).catch(() => setStatus(null))
+    const r = new URLSearchParams(window.location.search).get('qbo')
+    if (r && QBO_RESULT[r]) setResult(QBO_RESULT[r])
+  }, [])
+  if (!status?.configured) return null
+  // A full page navigation, not a client-side link: the route redirects to Intuit.
+  const connect = (label: string) => (
+    <a href="/api/qbo/connect" className="rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">{label}</a>
+  )
+  const renewSoon = status.reconnectBy && new Date(status.reconnectBy).getTime() - Date.now() < 14 * 864e5
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+      {result && <span className={result === QBO_RESULT.connected ? 'text-emerald-700' : 'text-red-600'}>{result}</span>}
+      {!status.connected ? (
+        <>QuickBooks is not connected. {connect('Connect QuickBooks')}</>
+      ) : status.expired ? (
+        <span className="text-red-600">QuickBooks connection expired. {connect('Reconnect')}</span>
+      ) : (
+        <>
+          QuickBooks: {status.companyName ?? status.realmId}
+          {renewSoon && <span className="text-amber-700"> · renew by {new Date(status.reconnectBy!).toLocaleDateString('en-ZA')}</span>}
+          {renewSoon && connect('Reconnect')}
+        </>
+      )}
+    </div>
+  )
+}
+
 export default function BudgetPage() {
   const [data, setData] = useState<Budget | null>(null)
   const [error, setError] = useState('')
@@ -130,6 +175,7 @@ export default function BudgetPage() {
           <div>
             <h1 className="text-2xl font-semibold text-gray-900">Budget</h1>
             <p className="text-xs text-gray-400">{data.plan.title}{data.plan.source ? ` · ${data.plan.source}` : ''}</p>
+            <QuickBooksConnection />
           </div>
         </div>
         <div className="flex items-center gap-2">

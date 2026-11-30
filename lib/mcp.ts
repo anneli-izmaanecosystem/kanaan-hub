@@ -3,6 +3,7 @@ import {
   BudgetError, fuelUsage, getActuals, getPlan, listCashInputs, listMappings, payrollByWorker,
   totalCashInputs, upsertActuals,
 } from '@/lib/budget'
+import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
 
 // A minimal MCP server (Streamable HTTP, stateless, JSON responses only) for the monthly
 // budget agent. Stateless means every POST stands alone: there is no session id and no
@@ -10,11 +11,13 @@ import {
 // Agents connects with `Authorization: Bearer <MCP_API_TOKEN>` from its vault.
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
-const SERVER_INFO = { name: 'kanaan-hub', version: '1.0.0' }
+const SERVER_INFO = { name: 'kanaan-hub', version: '1.1.0' }
 const INSTRUCTIONS =
   'Kanaan Hub: cash-flow budget tracker for Kanaan Guest Farm (Simba Ventures), plus the Hub data ' +
-  'the monthly budget run needs (gross payroll per worker, bowser fuel usage, cash inputs). Read ' +
-  'list_mappings before mapping anything: it holds the rules the owner approved. Amounts are ZAR.'
+  'the monthly budget run needs (gross payroll per worker, bowser fuel usage, cash inputs) and ' +
+  'read-only QuickBooks Online (qbo_* tools: reports, account lines, queries; nothing can be changed ' +
+  'in QuickBooks from here). Read list_mappings before mapping anything: it holds the rules the owner ' +
+  'approved, keyed by QuickBooks account id. Amounts are ZAR.'
 
 export function checkMcpAuth(header: string | null): boolean {
   const expected = process.env.MCP_API_TOKEN
@@ -35,6 +38,8 @@ type Tool = {
 }
 
 const month = { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$', description: "Month as 'YYYY-MM'" }
+const date = (what: string) => ({ type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: `${what} as YYYY-MM-DD` })
+const accountingMethod = { type: 'string', enum: ['Cash', 'Accrual'], default: 'Cash', description: 'Reporting basis; the budget is cash' }
 const amounts = (what: string) => ({
   type: 'object',
   description: `${what} -> amount in rand (positive). null removes a figure.`,
@@ -92,6 +97,58 @@ export const TOOLS: Tool[] = [
       const rows = await listCashInputs(a.month as string)
       return { entries: rows, totals: totalCashInputs(rows)[a.month as string] ?? { values: {}, capex: {} } }
     },
+  },
+  {
+    name: 'qbo_status',
+    title: 'QuickBooks connection',
+    description: 'Whether QuickBooks Online is connected, which company (confirm it is Simba Ventures / Kanaan Guest Farm before using any figures), and when the connection must be renewed.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: () => connectionStatus(),
+  },
+  {
+    name: 'qbo_profit_and_loss',
+    title: 'QuickBooks Profit and Loss',
+    description: 'Profit and Loss for a date range, one column per month by default. Rows are flattened: kind Data/Header/Summary, label, id (the QuickBooks account id), path (parent sections) and values per column.',
+    inputSchema: {
+      type: 'object',
+      properties: { start_date: date('First day'), end_date: date('Last day'), accounting_method: accountingMethod, by_month: { type: 'boolean', default: true } },
+      required: ['start_date', 'end_date'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: a => profitAndLoss(a as Parameters<typeof profitAndLoss>[0]),
+  },
+  {
+    name: 'qbo_balance_sheet',
+    title: 'QuickBooks Balance Sheet',
+    description: 'Balance Sheet with one column per month end by default (bank balances, loans, bond, advances, clearing accounts). Same flattened row shape as qbo_profit_and_loss.',
+    inputSchema: {
+      type: 'object',
+      properties: { start_date: date('First day'), end_date: date('Last day'), accounting_method: accountingMethod, by_month: { type: 'boolean', default: true } },
+      required: ['start_date', 'end_date'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: a => balanceSheet(a as Parameters<typeof balanceSheet>[0]),
+  },
+  {
+    name: 'qbo_account_lines',
+    title: 'QuickBooks account lines',
+    description: 'Every posting to one account in the period (General Ledger): date, transaction type, number, name, memo, the other account, amount. Use it to see what sits in R&M, Supplies, Contractors and the like before mapping parts of it to capex.',
+    inputSchema: {
+      type: 'object',
+      properties: { account_id: { type: 'string', description: 'QuickBooks account id' }, start_date: date('First day'), end_date: date('Last day'), accounting_method: accountingMethod },
+      required: ['account_id', 'start_date', 'end_date'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: a => accountLines(a as Parameters<typeof accountLines>[0]),
+  },
+  {
+    name: 'qbo_query',
+    title: 'QuickBooks query',
+    description: "Read QuickBooks records with its query language, SELECT only, e.g. \"SELECT * FROM JournalEntry WHERE TxnDate >= '2026-10-01' AND TxnDate <= '2026-10-31'\". Capped at 200 rows unless MAXRESULTS is given.",
+    inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => qboQuery(a.query as string),
   },
   {
     name: 'write_actuals',
@@ -169,7 +226,7 @@ export async function handleRpc(msg: RpcRequest): Promise<RpcResponse | null> {
       } catch (e) {
         // Input problems go back to the model as a tool error it can read and fix;
         // anything else is a server fault.
-        if (e instanceof BudgetError) {
+        if (e instanceof BudgetError || e instanceof QboError) {
           return ok(msg.id, { content: [{ type: 'text', text: e.message }], isError: true })
         }
         console.error('[mcp] tool failed', tool.name, e)

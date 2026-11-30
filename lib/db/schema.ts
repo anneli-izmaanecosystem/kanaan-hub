@@ -829,3 +829,21 @@ export const cashInputs = pgTable('cash_inputs', {
   createdBy:   text('created_by'),
   createdAt:   timestamp('created_at').notNull().defaultNow(),
 })
+
+// ── QuickBooks Online connection (read-only use) ──────────────────────────────
+// One row per connected QBO company. The budget agent reads QBO through /api/mcp,
+// which uses these tokens; the Hub only ever sends GET requests to QBO. Tokens are
+// encrypted at rest with QBO_TOKEN_KEY (lib/qbo.ts). Intuit rotates the refresh token
+// on every refresh, so the latest one must always be written back.
+export const qboConnections = pgTable('qbo_connections', {
+  id:               serial('id').primaryKey(),
+  realmId:          text('realm_id').notNull().unique(),
+  companyName:      text('company_name'),
+  accessToken:      text('access_token').notNull(),       // encrypted
+  refreshToken:     text('refresh_token').notNull(),      // encrypted
+  accessExpiresAt:  timestamp('access_expires_at').notNull(),
+  refreshExpiresAt: timestamp('refresh_expires_at').notNull(),
+  connectedBy:      text('connected_by'),
+  connectedAt:      timestamp('connected_at').notNull().defaultNow(),
+  updatedAt:        timestamp('updated_at').notNull().defaultNow(),
+})

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { neon } from '@neondatabase/serverless'
-import { BUDGET_TRACKER_SQL } from '@/lib/db/budget-migration'
+import { BUDGET_TRACKER_SQL, QBO_CONNECTIONS_SQL } from '@/lib/db/budget-migration'
 
 export async function POST() {
   const sql = neon(process.env.POSTGRES_URL!)
@@ -83,6 +83,8 @@ export async function POST() {
   // 0027: budget tracker (drizzle/0027_budget_tracker.sql). neon() runs one statement
   // per call, so the file is split on its statement boundaries rather than sent whole.
   for (const statement of BUDGET_TRACKER_SQL) await sql.query(statement)
+  // 0028: QuickBooks connection (drizzle/0028_qbo_connections.sql)
+  for (const statement of QBO_CONNECTIONS_SQL) await sql.query(statement)
 
   return NextResponse.json({ ok: true })
 }

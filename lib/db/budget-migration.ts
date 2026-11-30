@@ -87,3 +87,20 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
   CONSTRAINT "cash_inputs_plan_id_budget_plans_id_fk" FOREIGN KEY ("plan_id") REFERENCES "public"."budget_plans"("id") ON DELETE cascade ON UPDATE no action
 )`,
 ]
+
+// drizzle/0028_qbo_connections.sql
+export const QBO_CONNECTIONS_SQL: string[] = [
+  `CREATE TABLE IF NOT EXISTS "qbo_connections" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "realm_id" text NOT NULL,
+  "company_name" text,
+  "access_token" text NOT NULL,
+  "refresh_token" text NOT NULL,
+  "access_expires_at" timestamp NOT NULL,
+  "refresh_expires_at" timestamp NOT NULL,
+  "connected_by" text,
+  "connected_at" timestamp DEFAULT now() NOT NULL,
+  "updated_at" timestamp DEFAULT now() NOT NULL,
+  CONSTRAINT "qbo_connections_realm_id_unique" UNIQUE("realm_id")
+)`,
+]
