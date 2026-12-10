@@ -4,20 +4,25 @@ import {
   saveReport, totalCashInputs, upsertActuals,
 } from '@/lib/budget'
 import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
+import { BookingError, checkAvailability, createBooking, findBookings, getBooking, listRooms, updateBooking } from '@/lib/booking-tools'
+import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '@/lib/booking-rules'
 
 // A minimal MCP server (Streamable HTTP, stateless, JSON responses only) for the monthly
-// budget agent. Stateless means every POST stands alone: there is no session id and no
+// budget agent, and for Claude to look up and enter guest bookings (the booking tools). Stateless means every POST stands alone: there is no session id and no
 // SSE stream, which the spec allows and which suits a serverless function. Managed
 // Agents connects with `Authorization: Bearer <MCP_API_TOKEN>` from its vault.
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
-const SERVER_INFO = { name: 'kanaan-hub', version: '1.1.0' }
+const SERVER_INFO = { name: 'kanaan-hub', version: '1.2.0' }
 const INSTRUCTIONS =
   'Kanaan Hub: cash-flow budget tracker for Kanaan Guest Farm (Simba Ventures), plus the Hub data ' +
   'the monthly budget run needs (gross payroll per worker, bowser fuel usage, cash inputs) and ' +
   'read-only QuickBooks Online (qbo_* tools: reports, account lines, queries; nothing can be changed ' +
   'in QuickBooks from here). Read list_mappings before mapping anything: it holds the rules the owner ' +
-  'approved, keyed by QuickBooks account id. Amounts are ZAR.'
+  'approved, keyed by QuickBooks account id. Amounts are ZAR. ' +
+  'Guest bookings (the CRM): list_rooms, check_availability, find_bookings and get_booking read; create_booking and ' +
+  'update_booking write, and refuse any booking that breaks the house rules, listing every problem. Every booking field ' +
+  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save.'
 
 export function checkMcpAuth(header: string | null): boolean {
   const expected = process.env.MCP_API_TOKEN
@@ -207,6 +212,118 @@ export const TOOLS: Tool[] = [
   },
 ]
 
+const roomIds = { type: 'array', items: { type: 'integer' }, minItems: 1, description: 'Room ids from list_rooms; several for one party across rooms' }
+const bookingFields = {
+  room_ids: roomIds,
+  guest_name: { type: 'string', description: 'Lead guest\'s full name' },
+  contact: { type: 'string', description: 'Guest\'s phone number or email address' },
+  id_number: { type: 'string', description: 'Guest\'s ID or passport number, if given' },
+  check_in: date('Arrival date'),
+  check_out: date('Departure date (after check_in)'),
+  adults: { type: 'integer', minimum: 1 },
+  children: { type: 'integer', minimum: 0, default: 0 },
+  total_amount: { type: 'number', description: 'Total for the stay in rand' },
+  deposit_paid: { type: 'number', default: 0, description: 'Paid so far in rand; equals total_amount when fully paid' },
+  vat_included: { type: 'boolean', description: 'Whether total_amount includes VAT' },
+  commission_amount: { type: ['number', 'null'], description: 'Booking.com / LekkeSlaap commission incl VAT; required for those sources' },
+  status: { type: 'string', enum: [...BOOKING_STATUSES], description: 'unpaid_quoted = nothing paid; deposit_paid = part paid; fully_paid; booking_site = Booking.com/LekkeSlaap took payment; cancelled' },
+  source: { type: 'string', enum: [...BOOKING_SOURCES] },
+  source_other: { type: ['string', 'null'], description: 'Where the booking came from, when source is other' },
+  payment_method: { type: ['string', 'null'], enum: [...PAYMENT_METHODS, null] },
+  pay_date: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Date paid, YYYY-MM-DD; required once anything is paid' },
+  invoice_number: { type: ['string', 'null'], description: `Invoice number, or "${NO_INVOICE}" for no invoice` },
+  special_requests: { type: ['string', 'null'] },
+  notes: { type: ['string', 'null'], description: 'Internal notes' },
+}
+const dryRun = { type: 'boolean', default: false, description: 'Check everything and show what would be saved, without saving' }
+
+const BOOKING_TOOLS: Tool[] = [
+  {
+    name: 'list_rooms',
+    title: 'Rooms and rates',
+    description: 'The rooms in use (id, name, type, beds, capacity, rate and pricing mode) and joined-room combos. Use the ids in room_ids.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: () => listRooms(),
+  },
+  {
+    name: 'check_availability',
+    title: 'Room availability',
+    description: 'Which rooms are free for a stay, and who holds the taken ones. Cancelled bookings don\'t count.',
+    inputSchema: {
+      type: 'object',
+      properties: { check_in: date('Arrival date'), check_out: date('Departure date'), room_ids: { type: 'array', items: { type: 'integer' }, description: 'Only these rooms (default all)' } },
+      required: ['check_in', 'check_out'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: a => checkAvailability(a as Parameters<typeof checkAvailability>[0]),
+  },
+  {
+    name: 'find_bookings',
+    title: 'Find bookings',
+    description: 'Bookings overlapping a date range and/or matching a guest name or status, newest first, each with the fields the Hub flags as missing. incomplete_only lists bookings still missing payment method, source or invoice.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: date('Stays ending on or after'), to: date('Stays starting on or before'),
+        guest: { type: 'string', description: 'Part of the guest name' },
+        status: { type: 'string', enum: [...BOOKING_STATUSES] },
+        incomplete_only: { type: 'boolean', default: false },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: a => findBookings(a as Parameters<typeof findBookings>[0]),
+  },
+  {
+    name: 'get_booking',
+    title: 'One booking',
+    description: 'One booking in full, with its rooms and missing fields.',
+    inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => getBooking(a.id as number),
+  },
+  {
+    name: 'create_booking',
+    title: 'Create a booking',
+    description:
+      'Save a new booking. Every field is checked against the house rules first: status must match the money ' +
+      '(unpaid_quoted = no deposit, deposit_paid = part, fully_paid = deposit equals total), Booking.com/LekkeSlaap need commission, ' +
+      'paid bookings need payment_method and pay_date, contact must be a phone or email, and the rooms must be free. ' +
+      'Anything wrong is refused with the full list. Warnings (e.g. no invoice number yet) are returned with the saved booking.',
+    inputSchema: {
+      type: 'object',
+      properties: { ...bookingFields, dry_run: dryRun },
+      required: ['room_ids', 'guest_name', 'contact', 'check_in', 'check_out', 'adults', 'total_amount', 'vat_included', 'status', 'source'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: a => createBooking(a),
+  },
+  {
+    name: 'update_booking',
+    title: 'Change a booking',
+    description:
+      'Change fields on a booking (e.g. record a payment, fill in an invoice number, move dates or rooms, cancel with status cancelled). ' +
+      'The booking is checked as a whole after the change, so gaps on an older booking must be filled in the same call. ' +
+      'Send only the fields that change.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'integer' },
+        changes: { type: 'object', properties: bookingFields, additionalProperties: false },
+        dry_run: dryRun,
+      },
+      required: ['id', 'changes'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: a => updateBooking(a as Parameters<typeof updateBooking>[0]),
+  },
+]
+
+TOOLS.push(...BOOKING_TOOLS)
+
 export type RpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: string; params?: Json }
 type RpcResponse = { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
 
@@ -246,7 +363,7 @@ export async function handleRpc(msg: RpcRequest): Promise<RpcResponse | null> {
       } catch (e) {
         // Input problems go back to the model as a tool error it can read and fix;
         // anything else is a server fault.
-        if (e instanceof BudgetError || e instanceof QboError) {
+        if (e instanceof BudgetError || e instanceof QboError || e instanceof BookingError) {
           return ok(msg.id, { content: [{ type: 'text', text: e.message }], isError: true })
         }
         console.error('[mcp] tool failed', tool.name, e)
