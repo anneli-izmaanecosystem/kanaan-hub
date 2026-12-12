@@ -5,6 +5,7 @@ import {
 } from '@/lib/budget'
 import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
 import { BookingError, checkAvailability, createBooking, findBookings, getBooking, listRooms, updateBooking } from '@/lib/booking-tools'
+import { WHATSAPP_INSTRUCTIONS, WHATSAPP_TOOLS, WhatsAppToolError } from '@/lib/whatsapp-tools'
 import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '@/lib/booking-rules'
 
 // A minimal MCP server (Streamable HTTP, stateless, JSON responses only) for the monthly
@@ -13,7 +14,7 @@ import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '
 // Agents connects with `Authorization: Bearer <MCP_API_TOKEN>` from its vault.
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
-const SERVER_INFO = { name: 'kanaan-hub', version: '1.2.0' }
+const SERVER_INFO = { name: 'kanaan-hub', version: '1.3.0' }
 const INSTRUCTIONS =
   'Kanaan Hub: cash-flow budget tracker for Kanaan Guest Farm (Simba Ventures), plus the Hub data ' +
   'the monthly budget run needs (gross payroll per worker, bowser fuel usage, cash inputs) and ' +
@@ -22,7 +23,8 @@ const INSTRUCTIONS =
   'approved, keyed by QuickBooks account id. Amounts are ZAR. ' +
   'Guest bookings (the CRM): list_rooms, check_availability, find_bookings and get_booking read; create_booking and ' +
   'update_booking write, and refuse any booking that breaks the house rules, listing every problem. Every booking field ' +
-  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save.'
+  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save.' +
+  WHATSAPP_INSTRUCTIONS
 
 export function checkMcpAuth(header: string | null): boolean {
   const expected = process.env.MCP_API_TOKEN
@@ -323,6 +325,7 @@ const BOOKING_TOOLS: Tool[] = [
 ]
 
 TOOLS.push(...BOOKING_TOOLS)
+TOOLS.push(...(WHATSAPP_TOOLS as Tool[]))
 
 export type RpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: string; params?: Json }
 type RpcResponse = { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
@@ -363,7 +366,7 @@ export async function handleRpc(msg: RpcRequest): Promise<RpcResponse | null> {
       } catch (e) {
         // Input problems go back to the model as a tool error it can read and fix;
         // anything else is a server fault.
-        if (e instanceof BudgetError || e instanceof QboError || e instanceof BookingError) {
+        if (e instanceof BudgetError || e instanceof QboError || e instanceof BookingError || e instanceof WhatsAppToolError) {
           return ok(msg.id, { content: [{ type: 'text', text: e.message }], isError: true })
         }
         console.error('[mcp] tool failed', tool.name, e)
