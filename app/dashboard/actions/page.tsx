@@ -5,7 +5,10 @@ import Link from 'next/link'
 import { Pencil, X } from 'lucide-react'
 import { fmtDate } from '@/lib/utils'
 import { todaySA } from '@/lib/date-sa'
-import { isBookingIncomplete, missingBookingFields, FIELD_LABELS } from '@/lib/booking-completeness'
+import {
+  BOOKING_LOOKAHEAD_DAYS, BOOKING_LOOKBACK_DAYS, bookingNeedsAttention, type BookingForCheck,
+} from '@/lib/records-health-rules'
+import RecordsHealthPanel from './records-health-panel'
 
 // Persisted across reloads/navigation so the filter stays applied until the user
 // explicitly clears it — matches the "leave filter intact until cleared" behavior.
@@ -20,10 +23,7 @@ function monthLabel(ym: string) {
 
 type Room = { id: number; name: string }
 type Booking = {
-  booking: {
-    id: number; guestName: string; checkIn: string; checkOut: string
-    status: string; paymentMethod: string | null; source: string | null; invoiceNumber: string | null
-  }
+  booking: BookingForCheck & { id: number }
   rooms: Room[]
 }
 
@@ -61,7 +61,8 @@ export default function ActionsPage() {
 
   const today = todaySA()
   const allFlagged = bookings
-    .filter(({ booking }) => isBookingIncomplete(booking, today))
+    .map(b => ({ ...b, gaps: bookingNeedsAttention(b.booking, today) }))
+    .filter(b => b.gaps.length > 0)
     .sort((a, b) => a.booking.checkOut.localeCompare(b.booking.checkOut))
 
   const months = Array.from(new Set(allFlagged.map(({ booking }) => booking.checkOut.slice(0, 7))))
@@ -76,7 +77,9 @@ export default function ActionsPage() {
       <div className="mb-5">
         <h1 className="text-2xl font-semibold text-gray-900">Actions</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Bookings that ended 2+ days ago and are still missing payment method, source, or an invoice.
+          Bookings with details still missing or not matching the payment, from the last {BOOKING_LOOKBACK_DAYS} days
+          and the next {BOOKING_LOOKAHEAD_DAYS}, plus older stays still missing payment method, source or an invoice.
+          Staff and field records follow below.
         </p>
       </div>
 
@@ -110,7 +113,7 @@ export default function ActionsPage() {
         <p className="text-sm text-gray-400">Loading…</p>
       ) : flagged.length === 0 ? (
         <p className="text-sm text-gray-400 py-6 text-center">
-          {selectedMonth ? `Nothing needs attention for ${monthLabel(selectedMonth)}.` : 'Nothing needs attention — all caught up.'}
+          {selectedMonth ? `No bookings need attention for ${monthLabel(selectedMonth)}.` : 'No bookings need attention.'}
         </p>
       ) : (
         <div className="rounded-xl border border-gray-200 bg-white overflow-hidden shadow-sm">
@@ -125,16 +128,16 @@ export default function ActionsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {flagged.map(({ booking, rooms }) => (
+              {flagged.map(({ booking, rooms, gaps }) => (
                 <tr key={booking.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 font-medium text-gray-900">{booking.guestName}</td>
                   <td className="px-4 py-3 text-gray-600">{rooms.map(r => r.name).join(', ')}</td>
                   <td className="px-4 py-3 text-gray-600">{fmtDate(booking.checkOut)}</td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">
-                      {missingBookingFields(booking).map(f => (
-                        <span key={f} className="rounded-full px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700">
-                          {FIELD_LABELS[f]}
+                      {gaps.map(g => (
+                        <span key={g.key + g.label} className="rounded-full px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700">
+                          {g.label}
                         </span>
                       ))}
                     </div>
@@ -151,6 +154,8 @@ export default function ActionsPage() {
           </table>
         </div>
       )}
+
+      <RecordsHealthPanel />
     </div>
   )
 }

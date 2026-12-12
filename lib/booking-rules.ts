@@ -17,7 +17,7 @@ export const NO_INVOICE = 'N/A'
 export type BookingStatus = (typeof BOOKING_STATUSES)[number]
 export type BookingSource = (typeof BOOKING_SOURCES)[number]
 
-const OTA_SOURCES: readonly string[] = ['booking_com', 'lekkaslaap']
+export const OTA_SOURCES: readonly string[] = ['booking_com', 'lekkaslaap']
 
 /** A booking as the tools take it: snake_case, amounts in rand, dates as YYYY-MM-DD. */
 export type BookingInput = {
@@ -105,7 +105,7 @@ export function nightsBetween(checkIn: string, checkOut: string): number {
 // capacity minus one unless the front desk has agreed to it.
 const minOccupancy = (capacity: number) => Math.max(1, capacity - 1)
 
-const looksLikeContact = (s: string) =>
+export const looksLikeContact = (s: string) =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) || s.replace(/\D/g, '').length >= 9
 
 /**

@@ -4,6 +4,8 @@ import {
   saveReport, totalCashInputs, upsertActuals,
 } from '@/lib/budget'
 import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
+import { recordsHealth } from '@/lib/records-health'
+import { BOOKING_LOOKAHEAD_DAYS, BOOKING_LOOKBACK_DAYS } from '@/lib/records-health-rules'
 import { BookingError, checkAvailability, createBooking, findBookings, getBooking, listRooms, updateBooking } from '@/lib/booking-tools'
 import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '@/lib/booking-rules'
 
@@ -13,7 +15,7 @@ import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '
 // Agents connects with `Authorization: Bearer <MCP_API_TOKEN>` from its vault.
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
-const SERVER_INFO = { name: 'kanaan-hub', version: '1.2.0' }
+const SERVER_INFO = { name: 'kanaan-hub', version: '1.3.0' }
 const INSTRUCTIONS =
   'Kanaan Hub: cash-flow budget tracker for Kanaan Guest Farm (Simba Ventures), plus the Hub data ' +
   'the monthly budget run needs (gross payroll per worker, bowser fuel usage, cash inputs) and ' +
@@ -22,7 +24,8 @@ const INSTRUCTIONS =
   'approved, keyed by QuickBooks account id. Amounts are ZAR. ' +
   'Guest bookings (the CRM): list_rooms, check_availability, find_bookings and get_booking read; create_booking and ' +
   'update_booking write, and refuse any booking that breaks the house rules, listing every problem. Every booking field ' +
-  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save.'
+  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save. ' +
+  'records_health lists every incomplete booking and staff record and every field record still waiting, for the weekly check.'
 
 export function checkMcpAuth(header: string | null): boolean {
   const expected = process.env.MCP_API_TOKEN
@@ -275,6 +278,18 @@ const BOOKING_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: true },
     run: a => findBookings(a as Parameters<typeof findBookings>[0]),
+  },
+  {
+    name: 'records_health',
+    title: 'Incomplete records check',
+    description:
+      'Every Hub record that needs attention, for the weekly check: bookings with compulsory details missing or not matching ' +
+      `the payment (stays from the last ${BOOKING_LOOKBACK_DAYS} days and the next ${BOOKING_LOOKAHEAD_DAYS}, plus older ones still flagged), ` +
+      'active staff with blank details (field names only, never ID or bank values), and field records still waiting ' +
+      '(unprocessed staff log, draft fuel fills and TLB days, pending invoice photos, unconfirmed public holiday pay, off-site fuel with no client).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: () => recordsHealth(),
   },
   {
     name: 'get_booking',
