@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Search, RefreshCw, User, Car, Headset, FileText, MapPin, AlertTriangle } from 'lucide-react'
+import { Search, RefreshCw, User, Car, Headset, FileText, MapPin, AlertTriangle, Send } from 'lucide-react'
 import { cn, formatPhone, getJson } from '@/lib/utils'
 
 // Every message the guests and drivers exchanged with the WhatsApp number, read back as a
@@ -96,6 +96,9 @@ export default function WhatsAppPage() {
   // The list and the open thread poll separately, so each keeps its own failure.
   const [chatsError, setChatsError] = useState<string | null>(null)
   const [threadError, setThreadError] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const lastCount = useRef(0)
 
@@ -152,8 +155,30 @@ export default function WhatsAppPage() {
   function open(phone: string) {
     if (phone === selected) return
     // Never show one number's messages under another's header while the new thread loads.
-    setThread(null); setThreadError(null)
+    setThread(null); setThreadError(null); setDraft(''); setSendError(null)
     setSelected(phone)
+  }
+
+  // WhatsApp delivers free text only within 24 hours of the person's last message.
+  const lastInbound = thread ? [...thread.messages].reverse().find(m => m.direction === 'inbound') : undefined
+  const windowOpen = !!lastInbound && Date.now() - Date.parse(lastInbound.createdAt) < 24 * 3_600_000
+
+  async function send() {
+    if (!selected || !draft.trim() || sending) return
+    setSending(true); setSendError(null)
+    try {
+      const res = await fetch(`/api/whatsapp/conversations/${encodeURIComponent(selected)}/reply`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: draft }),
+      })
+      const body = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(body?.error ?? `${res.status} ${res.statusText}`)
+      setDraft('')
+      await loadThread(selected); loadChats()
+    } catch (err) {
+      setSendError((err as Error).message)
+    } finally {
+      setSending(false)
+    }
   }
 
   return (
@@ -161,7 +186,7 @@ export default function WhatsAppPage() {
       <div className="flex items-center justify-between border-b border-gray-200 bg-white px-6 py-4">
         <div>
           <h1 className="text-xl font-semibold text-gray-900">WhatsApp</h1>
-          <p className="text-sm text-gray-500">Guest and driver conversations with the Kanaan number. Read-only.</p>
+          <p className="text-sm text-gray-500">Guest and driver conversations with the Kanaan number. Reply within 24 hours of their last message.</p>
         </div>
         <button
           onClick={() => { loadChats(); if (selected) loadThread(selected) }}
@@ -219,6 +244,9 @@ export default function WhatsAppPage() {
                     </span>
                     <span className="mt-1 flex flex-wrap gap-1">
                       <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', role.tone)}>{role.label}</span>
+                      {c.lastDirection === 'inbound' && (
+                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-700">Awaiting reply</span>
+                      )}
                       {c.trip && (
                         <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
                           {c.trip.ref} · {c.trip.status.replace(/_/g, ' ')}
@@ -315,6 +343,41 @@ export default function WhatsAppPage() {
                 })}
                 <div ref={bottomRef} />
               </div>
+
+              {thread && (
+                <div className="border-t border-gray-200 bg-white px-4 py-3">
+                  {sendError && (
+                    <p className="mb-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                      <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {sendError}
+                    </p>
+                  )}
+                  {windowOpen ? (
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        value={draft}
+                        onChange={e => setDraft(e.target.value)}
+                        onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
+                        rows={2}
+                        placeholder="Reply as Kanaan… (Enter to send, Shift+Enter for a new line)"
+                        className="min-h-[2.5rem] flex-1 resize-none rounded-md border border-gray-200 px-3 py-2 text-sm outline-none focus:border-emerald-400"
+                      />
+                      <button
+                        onClick={send}
+                        disabled={sending || !draft.trim()}
+                        className="flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Send size={14} /> {sending ? 'Sending…' : 'Send'}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-gray-500">
+                      {lastInbound
+                        ? 'More than 24 hours since their last message — WhatsApp only allows an approved template now.'
+                        : 'They have never messaged this number — WhatsApp only allows an approved template.'}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {thread && thread.trips.length > 0 && (
                 <details className="border-t border-gray-200 bg-white px-5 py-2 text-xs">

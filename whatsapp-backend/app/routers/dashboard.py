@@ -189,6 +189,44 @@ def conversation(phone: str):
     }
 
 
+REPLY_WINDOW = timedelta(hours=24)
+MAX_REPLY_CHARS = 4096  # WhatsApp's limit on a text body
+
+
+@router.post("/conversations/{phone}/reply")
+def reply(phone: str, body: dict[str, Any] = Body(...)):
+    """A free-text reply to a guest or driver, from the dashboard or an agent (Duet via the
+    Hub's MCP). WhatsApp only delivers free text inside the 24-hour window opened by the
+    person's last message, so this refuses outside it instead of letting Meta reject it.
+    The send is recorded in wa_messages like every bot send, so the thread shows it."""
+    from app.bot import wa
+
+    message = _text(body.get("text")).strip()
+    if not message:
+        raise HTTPException(400, "text is required")
+    if len(message) > MAX_REPLY_CHARS:
+        raise HTTPException(400, f"text is {len(message)} characters; WhatsApp allows {MAX_REPLY_CHARS}")
+
+    phone = to_e164(phone.strip())
+    M = hub_db.wa_messages
+    with hub_db.begin() as c:
+        last_inbound = c.execute(
+            select(M.c.created_at).where(M.c.phone == phone, M.c.direction == "inbound")
+            .order_by(M.c.created_at.desc()).limit(1)
+        ).scalar()
+    if last_inbound is None:
+        raise HTTPException(409, "This number has never messaged Kanaan, so only an approved template can be sent")
+    if hub_db.db_time(now()) - last_inbound > REPLY_WINDOW:
+        raise HTTPException(409, "The 24-hour reply window has closed (last message from them: "
+                                 f"{last_inbound.isoformat()}Z). Only an approved template can be sent now")
+
+    try:
+        wamid = wa.send_text(wa.to_wa_id(phone), message)
+    except wa.WhatsAppError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"phone": phone, "waMessageId": wamid, "sent": wamid is not None, "body": message}
+
+
 # ── dispatch board ───────────────────────────────────────────────────────────
 
 
