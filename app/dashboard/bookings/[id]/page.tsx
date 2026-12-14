@@ -5,6 +5,9 @@ import { useRouter, useParams } from 'next/navigation'
 import { ChevronLeft, Trash2, AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { minOccupancy } from '@/lib/pricing'
+import { todaySA } from '@/lib/date-sa'
+import { statusForPayments } from '@/lib/booking-payments'
+import { BookingPaymentsEditor, draftsToPayload, paidTotal, type PaymentDraft } from '@/components/booking-payments-editor'
 
 type Room = {
   id: number; name: string; type: string; ratePp: string; rateSolo: string | null
@@ -40,12 +43,13 @@ export default function BookingDetailPage() {
   const [deleting, setDeleting] = useState(false)
   const [error, setError]       = useState('')
   const [loaded, setLoaded]     = useState(false)
+  const [payments, setPayments] = useState<PaymentDraft[]>([])
 
   const [form, setForm] = useState({
     roomIds: [] as string[], guestName: '', contact: '', idNumber: '',
     checkIn: '', checkOut: '', adults: '1', children: '0',
-    totalAmount: '', depositPaid: '0', balanceDue: '0', vatIncluded: true, commissionAmount: '',
-    status: 'unpaid_quoted', source: '', sourceOther: '', paymentMethod: '', invoiceNumber: '', payDate: '',
+    totalAmount: '', vatIncluded: true, commissionAmount: '',
+    status: 'unpaid_quoted', source: '', sourceOther: '', paymentMethod: '', invoiceNumber: '',
     specialRequests: '', notes: '',
   })
 
@@ -66,8 +70,6 @@ export default function BookingDetailPage() {
           adults:          String(b.adults        ?? 1),
           children:        String(b.children      ?? 0),
           totalAmount:     b.totalAmount          ?? '',
-          depositPaid:     b.depositPaid          ?? '0',
-          balanceDue:      b.balanceDue           ?? '0',
           vatIncluded:     b.vatIncluded          ?? true,
           commissionAmount: b.commissionAmount    ?? '',
           status:          b.status               ?? 'unpaid_quoted',
@@ -75,25 +77,30 @@ export default function BookingDetailPage() {
           sourceOther:     b.sourceOther           ?? '',
           paymentMethod:   b.paymentMethod        ?? '',
           invoiceNumber:   b.invoiceNumber        ?? '',
-          payDate:         b.payDate              ?? '',
           specialRequests: b.specialRequests      ?? '',
           notes:           b.notes               ?? '',
         })
+        setPayments(Array.isArray(b.payments) ? b.payments.map((p: any) => ({
+          amount: String(p.amount ?? ''), paidOn: p.paidOn ?? '', method: p.method ?? '', note: p.note ?? '',
+        })) : [])
       }
       setLoaded(true)
     }).catch(() => setLoaded(true))
   }, [id])
 
+  // Keep the payment-stage status in step with the money (unpaid → deposit → fully paid);
+  // booking-site and cancelled bookings keep theirs.
   function set(k: string, v: string) {
     setForm(f => {
       const next = { ...f, [k]: v }
-      if (k === 'totalAmount' || k === 'depositPaid') {
-        const total   = parseFloat(next.totalAmount)  || 0
-        const deposit = parseFloat(next.depositPaid)  || 0
-        next.balanceDue = String(Math.max(0, total - deposit))
-      }
+      if (k === 'totalAmount') next.status = statusForPayments(next.status, paidTotal(payments), parseFloat(v) || 0)
       return next
     })
+  }
+
+  function changePayments(next: PaymentDraft[]) {
+    setPayments(next)
+    setForm(f => ({ ...f, status: statusForPayments(f.status, paidTotal(next), parseFloat(f.totalAmount) || 0) }))
   }
 
   function toggleRoom(id: number) {
@@ -121,6 +128,7 @@ export default function BookingDetailPage() {
           children:    parseInt(form.children) || 0,
           contact:     form.contact || form.guestName,
           sourceOther: form.source === 'other' ? form.sourceOther : null,
+          payments:    draftsToPayload(payments),
           nights:   form.checkIn && form.checkOut
             ? Math.ceil((new Date(form.checkOut).getTime() - new Date(form.checkIn).getTime()) / 86_400_000)
             : undefined,
@@ -143,6 +151,7 @@ export default function BookingDetailPage() {
 
   if (!loaded) return <div className="p-8 text-sm text-gray-400">Loading…</div>
 
+  const balanceDue = Math.round(((parseFloat(form.totalAmount) || 0) - paidTotal(payments)) * 100) / 100
   const selectedRooms = form.roomIds.map(rid => rooms.find(r => r.id === parseInt(rid))).filter(Boolean) as Room[]
   const adults = parseInt(form.adults) || 1
   const combinedCapacity = selectedRooms.reduce((s, r) => s + r.capacity, 0)
@@ -280,14 +289,6 @@ export default function BookingDetailPage() {
             </select>
           </div>
           <div>
-            <label className={lbl}>Payment Date</label>
-            <input type="date" className={inp} value={form.payDate} onChange={e => set('payDate', e.target.value)} />
-          </div>
-        </div>
-
-        {/* Invoice + Amounts */}
-        <div className="grid grid-cols-3 gap-4">
-          <div>
             <label className={lbl}>Invoice #</label>
             <input
               className={inp}
@@ -305,20 +306,14 @@ export default function BookingDetailPage() {
               No Invoice
             </label>
           </div>
+        </div>
+
+        {/* Amounts */}
+        <div className="grid grid-cols-2 gap-4">
           <div>
             <label className={lbl}>Total (R)</label>
             <input type="number" step="0.01" inputMode="decimal" onFocus={e => e.target.select()} className={inp} value={form.totalAmount} onChange={e => set('totalAmount', e.target.value)} />
-          </div>
-          <div>
-            <label className={lbl}>Deposit Paid (R)</label>
-            <input type="number" step="0.01" inputMode="decimal" onFocus={e => e.target.select()} className={inp} value={form.depositPaid} onChange={e => set('depositPaid', e.target.value)} />
-          </div>
-        </div>
-
-        {/* VAT + Commission */}
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="mt-1 flex items-center gap-1.5 text-xs font-medium text-gray-600">
+            <label className="mt-2 flex items-center gap-1.5 text-xs font-medium text-gray-600">
               <input
                 type="checkbox"
                 checked={form.vatIncluded}
@@ -333,14 +328,23 @@ export default function BookingDetailPage() {
           </div>
         </div>
 
+        {/* Payments — each deposit / part payment with its own date */}
+        <BookingPaymentsEditor
+          payments={payments}
+          onChange={changePayments}
+          totalAmount={form.totalAmount}
+          defaultMethod={form.paymentMethod}
+          today={todaySA()}
+        />
+
         {/* Balance indicator */}
         {form.totalAmount && (
           <div className={cn(
             'rounded-lg px-4 py-3 text-sm font-medium flex items-center justify-between',
-            parseFloat(form.balanceDue) > 0 ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'
+            balanceDue > 0 ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'
           )}>
             <span>Balance Due</span>
-            <span>R {parseFloat(form.balanceDue || '0').toFixed(2)}</span>
+            <span>R {balanceDue.toFixed(2)}</span>
           </div>
         )}
 

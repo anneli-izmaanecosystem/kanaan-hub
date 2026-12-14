@@ -8,6 +8,8 @@
 // Errors stop a save. Warnings are saved with the booking and shown back, so they can be
 // fixed or confirmed with the owner.
 
+import { cleanPayments, summarisePayments, type BookingPayment } from './booking-payments'
+
 export const BOOKING_STATUSES = ['unpaid_quoted', 'deposit_paid', 'fully_paid', 'booking_site', 'cancelled'] as const
 export const BOOKING_SOURCES = ['direct_walkin', 'booking_com', 'lekkaslaap', 'other'] as const
 export const PAYMENT_METHODS = ['Card', 'Cash', 'EFT', 'Online'] as const
@@ -38,6 +40,8 @@ export type BookingInput = {
   source_other?: unknown
   payment_method?: unknown
   pay_date?: unknown
+  /** Each payment received: [{ amount, paid_on, method?, note? }]. When given, deposit_paid and pay_date follow from it. */
+  payments?: unknown
   invoice_number?: unknown
   special_requests?: unknown
   notes?: unknown
@@ -66,6 +70,8 @@ export type CleanBooking = {
   sourceOther: string | null
   paymentMethod: string | null
   payDate: string | null
+  /** Every payment the booking should have once saved, oldest first. */
+  payments: BookingPayment[]
   invoiceNumber: string | null
   specialRequests: string | null
   notes: string | null
@@ -179,7 +185,16 @@ export function checkBooking(input: BookingInput, rooms: RoomInfo[], today: stri
 
   // Amounts
   const total = num(input.total_amount)
-  const deposit = input.deposit_paid == null || input.deposit_paid === '' ? 0 : num(input.deposit_paid)
+  // Payments: either the list of payments (each with its own date), or the older single
+  // deposit_paid + pay_date, which is saved as one payment.
+  const itemised = input.payments !== undefined && input.payments !== null
+  const checkedPayments = itemised ? cleanPayments(input.payments) : { payments: [], errors: [] }
+  for (const e of checkedPayments.errors) err(`payments: ${e}`)
+  const fromPayments = itemised ? summarisePayments(checkedPayments.payments, 0) : null
+  const givenDeposit = input.deposit_paid == null || input.deposit_paid === '' ? null : num(input.deposit_paid)
+  if (fromPayments && givenDeposit != null && !Number.isNaN(givenDeposit) && givenDeposit !== fromPayments.depositPaid)
+    err(`deposit_paid (R${givenDeposit}) doesn't match the payments, which add up to R${fromPayments.depositPaid}. Leave deposit_paid out; it follows from the payments.`)
+  const deposit = fromPayments ? fromPayments.depositPaid : (givenDeposit ?? 0)
   const commission = num(input.commission_amount)
   if (total == null || Number.isNaN(total)) err('total_amount is required, in rand.')
   else if (total <= 0 && status !== 'cancelled') err('total_amount must be more than R0.')
@@ -208,10 +223,19 @@ export function checkBooking(input: BookingInput, rooms: RoomInfo[], today: stri
   else if (!paymentMethod && paid) err(`payment_method is required for status ${status}: ${PAYMENT_METHODS.join(', ')}.`)
   else if (!paymentMethod && status === 'unpaid_quoted') warn('payment_method is still blank; fill it in when the guest pays.')
 
-  const payDate = input.pay_date == null || input.pay_date === '' ? null : input.pay_date
-  if (payDate != null && !isIsoDate(payDate)) err('pay_date must be a real date written YYYY-MM-DD.')
+  const payDate = fromPayments
+    ? fromPayments.payDate
+    : input.pay_date == null || input.pay_date === '' ? null : input.pay_date
+  if (fromPayments) {
+    for (const p of checkedPayments.payments) if (p.paidOn > today) warn(`A payment is dated ${p.paidOn}, in the future.`)
+  } else if (payDate != null && !isIsoDate(payDate)) err('pay_date must be a real date written YYYY-MM-DD.')
   else if (!payDate && (status === 'deposit_paid' || status === 'fully_paid')) err(`pay_date is required for status ${status}.`)
   else if (payDate && (payDate as string) > today) warn(`pay_date ${payDate} is in the future.`)
+  const payments: BookingPayment[] = fromPayments
+    ? checkedPayments.payments
+    : deposit != null && !Number.isNaN(deposit) && deposit > 0
+      ? [{ amount: deposit, paidOn: (isIsoDate(payDate) ? payDate : today), method: paymentMethod, note: null }]
+      : []
 
   // Invoice
   const invoiceNumber = text(input.invoice_number)
@@ -244,6 +268,7 @@ export function checkBooking(input: BookingInput, rooms: RoomInfo[], today: stri
           sourceOther,
           paymentMethod,
           payDate: payDate as string | null,
+          payments,
           invoiceNumber,
           specialRequests: text(input.special_requests),
           notes: text(input.notes),

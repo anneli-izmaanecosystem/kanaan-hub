@@ -5,6 +5,9 @@ import { useRouter } from 'next/navigation'
 import { Sparkles, AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { minOccupancy } from '@/lib/pricing'
+import { todaySA } from '@/lib/date-sa'
+import { statusForPayments } from '@/lib/booking-payments'
+import { BookingPaymentsEditor, draftsToPayload, paidTotal, type PaymentDraft } from '@/components/booking-payments-editor'
 
 type Room = {
   id: number; name: string; type: string; ratePp: string; rateSolo: string | null
@@ -38,12 +41,13 @@ export default function NewBookingPage() {
   const [parsing, setParsing] = useState(false)
   const [saving, setSaving]   = useState(false)
   const [error, setError]     = useState('')
+  const [payments, setPayments] = useState<PaymentDraft[]>([])
 
   const [form, setForm] = useState({
     roomIds: [] as string[], guestName: '', contact: '', idNumber: '',
     checkIn: '', checkOut: '', adults: '1', children: '0',
-    totalAmount: '', depositPaid: '0', vatIncluded: true, commissionAmount: '',
-    status: 'unpaid_quoted', source: '', sourceOther: '', paymentMethod: '', invoiceNumber: '', payDate: '',
+    totalAmount: '', vatIncluded: true, commissionAmount: '',
+    status: 'unpaid_quoted', source: '', sourceOther: '', paymentMethod: '', invoiceNumber: '',
     specialRequests: '', notes: '',
   })
 
@@ -51,8 +55,19 @@ export default function NewBookingPage() {
     fetch('/api/rooms').then(r => r.json()).then(r => setRooms(Array.isArray(r) ? r : [])).catch(() => {})
   }, [])
 
+  // Keep the payment-stage status in step with the money (unpaid → deposit → fully paid);
+  // booking-site and cancelled bookings keep theirs.
   function set(k: string, v: string) {
-    setForm(f => ({ ...f, [k]: v }))
+    setForm(f => {
+      const next = { ...f, [k]: v }
+      if (k === 'totalAmount') next.status = statusForPayments(next.status, paidTotal(payments), parseFloat(v) || 0)
+      return next
+    })
+  }
+
+  function changePayments(next: PaymentDraft[]) {
+    setPayments(next)
+    setForm(f => ({ ...f, status: statusForPayments(f.status, paidTotal(next), parseFloat(f.totalAmount) || 0) }))
   }
 
   function toggleRoom(id: number) {
@@ -106,6 +121,7 @@ export default function NewBookingPage() {
           ...form,
           roomIds: form.roomIds.map(id => parseInt(id)),
           sourceOther: form.source === 'other' ? form.sourceOther : null,
+          payments: draftsToPayload(payments),
         }),
       })
       if (!res.ok) { const d = await res.json(); setError(d.error ?? 'Failed'); setSaving(false); return }
@@ -255,14 +271,6 @@ export default function NewBookingPage() {
             </select>
           </div>
           <div>
-            <label className={label}>Payment Date</label>
-            <input type="date" className={input} value={form.payDate} onChange={e => set('payDate', e.target.value)} />
-          </div>
-        </div>
-
-        {/* Invoice + Amounts */}
-        <div className="grid grid-cols-3 gap-4">
-          <div>
             <label className={label}>Invoice #</label>
             <input
               className={input}
@@ -280,20 +288,14 @@ export default function NewBookingPage() {
               No Invoice
             </label>
           </div>
+        </div>
+
+        {/* Amounts */}
+        <div className="grid grid-cols-2 gap-4">
           <div>
             <label className={label}>Total Amount (R) *</label>
             <input type="number" step="0.01" inputMode="decimal" onFocus={e => e.target.select()} className={input} value={form.totalAmount} onChange={e => set('totalAmount', e.target.value)} />
-          </div>
-          <div>
-            <label className={label}>Deposit Paid (R)</label>
-            <input type="number" step="0.01" inputMode="decimal" onFocus={e => e.target.select()} className={input} value={form.depositPaid} onChange={e => set('depositPaid', e.target.value)} />
-          </div>
-        </div>
-
-        {/* VAT + Commission */}
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="mt-1 flex items-center gap-1.5 text-xs font-medium text-gray-600">
+            <label className="mt-2 flex items-center gap-1.5 text-xs font-medium text-gray-600">
               <input
                 type="checkbox"
                 checked={form.vatIncluded}
@@ -307,6 +309,15 @@ export default function NewBookingPage() {
             <input type="number" step="0.01" inputMode="decimal" onFocus={e => e.target.select()} className={input} value={form.commissionAmount} onChange={e => set('commissionAmount', e.target.value)} />
           </div>
         </div>
+
+        {/* Payments — each deposit / part payment with its own date */}
+        <BookingPaymentsEditor
+          payments={payments}
+          onChange={changePayments}
+          totalAmount={form.totalAmount}
+          defaultMethod={form.paymentMethod}
+          today={todaySA()}
+        />
 
         {/* Notes */}
         <div>
