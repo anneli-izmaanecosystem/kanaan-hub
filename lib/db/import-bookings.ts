@@ -1,7 +1,7 @@
 import { config } from 'dotenv'
 config({ path: '.env.local' })
 import { readFileSync } from 'fs'
-import { db, bookings, rooms } from './index'
+import { db, bookings, bookingPayments, rooms } from './index'
 
 const CSV_PATH = 'C:\\Users\\annel\\izmaan-ecosystem\\Kanaan Guest Farm\\New Booking Sheet - Bookings (2).csv'
 
@@ -106,7 +106,7 @@ async function main() {
     const adults  = parseInt(row['Pax']) || 1
 
     try {
-      await db.insert(bookings).values({
+      const [saved] = await db.insert(bookings).values({
         roomId,
         guestName,
         contact:       guestName,
@@ -124,7 +124,14 @@ async function main() {
         invoiceNumber: row['Invoice']?.trim() || null,
         payDate:       payDate,
         notes:         row['Notes']?.trim() || null,
-      })
+      }).returning({ id: bookings.id })
+      // The sheet has one deposit per booking: it becomes the booking's first payment.
+      if (parseFloat(deposit) > 0)
+        await db.insert(bookingPayments).values({
+          bookingId: saved.id, amount: deposit, paidOn: payDate ?? checkIn,
+          method: row['Payment']?.trim() || null,
+          note: payDate ? null : 'Imported deposit; no pay date in the sheet',
+        })
       inserted++
     } catch (err: any) {
       console.warn(`  SKIP row — Guest: "${guestName}", Room: "${row['Room']}", Check-in: ${checkIn}, CheckOut: ${checkOut}, Adults: ${adults}, Total: ${total}, Balance: ${balance}`)

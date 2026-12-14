@@ -3,6 +3,8 @@ import { auth } from '@/lib/auth'
 import { db, bookings, bookingRooms } from '@/lib/db'
 import { eq, and, gt, lt, sql, inArray, ne } from 'drizzle-orm'
 import { bookingClashMessage } from '@/lib/booking-clash'
+import { cleanPayments, summarisePayments, type BookingPayment } from '@/lib/booking-payments'
+import { paymentsFor, replacePayments } from '@/lib/booking-payments-db'
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { userId } = await auth()
@@ -14,7 +16,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
   const links = await db.select().from(bookingRooms).where(eq(bookingRooms.bookingId, booking.id))
   const roomIds = links.length ? links.map(l => l.roomId) : [booking.roomId]
-  return NextResponse.json({ ...booking, roomIds })
+  const payments = (await paymentsFor([booking.id])).get(booking.id) ?? []
+  return NextResponse.json({ ...booking, roomIds, payments })
 }
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -25,7 +28,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const bookingId = parseInt(id)
   try {
     const body = await req.json()
-    const { roomIds, ...rest } = body
+    const { roomIds, payments: rawPayments, ...rest } = body
 
     if (rest.checkIn && rest.checkOut && rest.checkOut <= rest.checkIn)
       return NextResponse.json({ error: 'Check-out must be after check-in' }, { status: 400 })
@@ -83,6 +86,22 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         return NextResponse.json({ error: 'One or more rooms are not available for those dates' }, { status: 409 })
     }
 
+    // A request with `payments` replaces the booking's payments, and the booking's paid
+    // amount, balance and pay date are worked out from them (whatever else was sent).
+    let payments: BookingPayment[] | undefined
+    if (rawPayments !== undefined) {
+      const checked = cleanPayments(rawPayments)
+      if (checked.errors.length) return NextResponse.json({ error: checked.errors.join(' ') }, { status: 400 })
+      payments = checked.payments
+      const summary = summarisePayments(payments, rest.totalAmount ?? before.totalAmount)
+      rest.depositPaid = String(summary.depositPaid)
+      rest.balanceDue  = String(summary.balanceDue)
+      rest.payDate     = summary.payDate
+      const latestMethod = [...payments].reverse().find(p => p.method)?.method
+      if (!(rest.paymentMethod ?? before.paymentMethod) && latestMethod) rest.paymentMethod = latestMethod
+    }
+    if (rest.paymentMethod === '') rest.paymentMethod = null
+
     const patch = selectedRoomIds ? { ...rest, roomId: selectedRoomIds[0] } : rest
 
     // Rooms come off first so the date change is checked against the new rooms only, not
@@ -97,7 +116,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         .returning()
       if (selectedRoomIds)
         await db.insert(bookingRooms).values(selectedRoomIds.map(rid => ({ bookingId, roomId: rid })))
-      return NextResponse.json(updated)
+      if (payments) await replacePayments(bookingId, payments)
+      return NextResponse.json({ ...updated, ...(payments ? { payments } : {}) })
     } catch (err) {
       const clash = bookingClashMessage(err)
       if (!clash) throw err

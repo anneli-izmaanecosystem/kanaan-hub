@@ -4,6 +4,8 @@ import { bookingClashMessage } from '@/lib/booking-clash'
 import { missingBookingFields, FIELD_LABELS } from '@/lib/booking-completeness'
 import { todaySA } from '@/lib/date-sa'
 import { checkBooking, isIsoDate, type BookingInput, type CleanBooking } from '@/lib/booking-rules'
+import { statusForPayments, summarisePayments, type BookingPayment } from '@/lib/booking-payments'
+import { paymentsFor, replacePayments } from '@/lib/booking-payments-db'
 
 // Booking tools for the MCP endpoint (lib/mcp.ts). They do what the booking form and
 // /api/bookings do, with the house rules in lib/booking-rules.ts checked first: a booking
@@ -32,8 +34,11 @@ async function roomIdsFor(bookingIds: number[]) {
   return map
 }
 
+/** A payment in the tools' shape. */
+const paymentOut = (p: BookingPayment) => ({ amount: p.amount, paid_on: p.paidOn, method: p.method, note: p.note })
+
 /** A stored booking in the tools' shape, with the fields the Hub would flag as missing. */
-function present(b: BookingRow, roomsOf: { id: number; name: string }[]) {
+function present(b: BookingRow, roomsOf: { id: number; name: string }[], payments: BookingPayment[]) {
   return {
     id: b.id,
     rooms: roomsOf,
@@ -55,6 +60,7 @@ function present(b: BookingRow, roomsOf: { id: number; name: string }[]) {
     source_other: b.sourceOther,
     payment_method: b.paymentMethod,
     pay_date: b.payDate,
+    payments: payments.map(paymentOut),
     invoice_number: b.invoiceNumber,
     special_requests: b.specialRequests,
     notes: b.notes,
@@ -185,7 +191,8 @@ export async function findBookings(a: { from?: string; to?: string; guest?: stri
   const rows = await db.select().from(bookings).where(where.length ? and(...where) : undefined)
     .orderBy(desc(bookings.checkIn)).limit(a.incomplete_only ? 1000 : limit)
   const roomMap = await roomIdsFor(rows.map(r => r.id))
-  let out = rows.map(r => present(r, roomMap.get(r.id) ?? []))
+  const payMap = await paymentsFor(rows.map(r => r.id))
+  let out = rows.map(r => present(r, roomMap.get(r.id) ?? [], payMap.get(r.id) ?? []))
   if (a.incomplete_only) out = out.filter(b => b.status !== 'cancelled' && b.missing.length > 0).slice(0, limit)
   return { count: out.length, bookings: out }
 }
@@ -194,7 +201,8 @@ export async function getBooking(id: number) {
   const [b] = await db.select().from(bookings).where(eq(bookings.id, id))
   if (!b) throw new BookingError(`There is no booking with id ${id}.`)
   const roomMap = await roomIdsFor([b.id])
-  return present(b, roomMap.get(b.id) ?? [])
+  const payMap = await paymentsFor([b.id])
+  return present(b, roomMap.get(b.id) ?? [], payMap.get(b.id) ?? [])
 }
 
 // ── Write ─────────────────────────────────────────────────────────────────────
@@ -220,6 +228,7 @@ export async function createBooking(input: BookingInput & { dry_run?: boolean })
     if (clash) throw new BookingError(`Not saved: ${clash}`)
     throw e
   }
+  await replacePayments(row.id, c.payments)
   return { saved: true, warnings: check.warnings, booking: await getBooking(row.id) }
 }
 
@@ -231,8 +240,42 @@ export async function updateBooking(input: { id: number; changes: BookingInput; 
 
   // The edited booking is checked as a whole, so an older booking with gaps has to have
   // them filled in by the same edit.
+  const changes: BookingInput = { ...(input.changes ?? {}) }
   const merged: BookingInput = { ...asInput(before, oldRoomIds) }
-  for (const [k, v] of Object.entries(input.changes ?? {})) if (v !== undefined) (merged as Record<string, unknown>)[k] = v
+
+  // Payments: the booking's recorded payments carry over unless `payments` replaces them.
+  // A change to deposit_paid alone (the older way to record money) adds the difference as
+  // a new payment dated pay_date (or today); it can't take money off, since that would
+  // mean guessing which payment to change.
+  const existing = (await paymentsFor([input.id])).get(input.id) ?? []
+  if (changes.payments !== undefined) {
+    delete merged.deposit_paid
+    delete merged.pay_date
+  } else if (existing.length || Number(before.depositPaid) === 0) {
+    const list = existing.map(paymentOut) as Record<string, unknown>[]
+    const have = summarisePayments(existing, 0).depositPaid
+    if (changes.deposit_paid !== undefined && changes.deposit_paid !== null && changes.deposit_paid !== '') {
+      const want = Number(changes.deposit_paid)
+      if (!Number.isFinite(want)) refuse(['deposit_paid must be an amount in rand.'])
+      if (want < have)
+        refuse([`deposit_paid R${want} is less than the R${have} already recorded in payments. Send payments with the corrected list instead.`])
+      if (want > have)
+        list.push({
+          amount: Math.round((want - have) * 100) / 100,
+          paid_on: changes.pay_date || todaySA(),
+          method: changes.payment_method ?? before.paymentMethod,
+          note: null,
+        })
+    } else if (changes.pay_date !== undefined) {
+      refuse(['pay_date comes from the payments. To change when something was paid, send payments with the corrected list (see get_booking).'])
+    }
+    merged.payments = list
+    delete merged.deposit_paid
+    delete merged.pay_date
+    delete changes.deposit_paid
+    delete changes.pay_date
+  }
+  for (const [k, v] of Object.entries(changes)) if (v !== undefined) (merged as Record<string, unknown>)[k] = v
   const check = checkBooking(merged, await roomList(), todaySA())
   if (!check.ok) refuse(check.errors)
   const c = check.booking!
@@ -251,6 +294,7 @@ export async function updateBooking(input: { id: number; changes: BookingInput; 
     if (roomsChanged) await db.delete(bookingRooms).where(eq(bookingRooms.bookingId, input.id))
     await db.update(bookings).set({ ...columns(c), updatedAt: new Date() }).where(eq(bookings.id, input.id))
     if (roomsChanged) await db.insert(bookingRooms).values(c.roomIds.map(roomId => ({ bookingId: input.id, roomId })))
+    await replacePayments(input.id, c.payments)
   } catch (e) {
     const clash = bookingClashMessage(e)
     if (!clash) throw e
@@ -261,4 +305,29 @@ export async function updateBooking(input: { id: number; changes: BookingInput; 
     throw new BookingError(`Not saved: ${clash}`)
   }
   return { saved: true, warnings: check.warnings, booking: await getBooking(input.id) }
+}
+
+/**
+ * Records one more payment on a booking (e.g. the balance arriving after the deposit). The
+ * status moves with the money: part paid → deposit_paid, all paid → fully_paid.
+ */
+export async function addBookingPayment(a: { id: number; amount: number; paid_on: string; method?: string | null; note?: string | null; dry_run?: boolean }) {
+  const [before] = await db.select().from(bookings).where(eq(bookings.id, a.id))
+  if (!before) throw new BookingError(`There is no booking with id ${a.id}.`)
+  const existing = (await paymentsFor([a.id])).get(a.id) ?? []
+  const payments = [
+    ...existing.map(paymentOut),
+    { amount: a.amount, paid_on: a.paid_on, method: a.method ?? before.paymentMethod, note: a.note ?? null },
+  ]
+  const paid = summarisePayments(existing, 0).depositPaid + (Number(a.amount) || 0)
+  const status = statusForPayments(before.status, paid, Number(before.totalAmount))
+  return updateBooking({
+    id: a.id,
+    changes: {
+      payments,
+      status,
+      ...(before.paymentMethod ? {} : { payment_method: a.method ?? null }),
+    },
+    dry_run: a.dry_run,
+  })
 }

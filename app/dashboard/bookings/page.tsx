@@ -13,6 +13,7 @@ const INITIAL_BACKWARD_DAYS = 14   // default rangeStart = today - 14, so "today
 const JUMP_DAYS = 30               // increment for the back/today/forward nav buttons
 
 type Room = { id: number; name: string; type: string }
+type Payment = { id?: number; amount: number; paidOn: string; method: string | null; note: string | null }
 type Booking = {
   booking: {
     id: number; guestName: string; checkIn: string; checkOut: string
@@ -23,7 +24,19 @@ type Booking = {
   }
   room: Room       // primary room — kept for legacy display
   rooms: Room[]    // all rooms occupied by this booking
+  payments: Payment[] // each payment received, oldest first
 }
+
+/** The booking's payments; an older booking saved before payments were itemised shows its single deposit. */
+function paymentsOf(b: Booking): Payment[] {
+  if (b.payments?.length) return b.payments
+  const paid = parseFloat(b.booking.depositPaid || '0')
+  return paid > 0 && b.booking.payDate
+    ? [{ amount: paid, paidOn: b.booking.payDate, method: b.booking.paymentMethod, note: null }]
+    : []
+}
+
+const inRange = (d: string, from: string, to: string) => (!from || d >= from) && (!to || d <= to)
 
 const STATUS_COLORS: Record<string, string> = {
   booking_site:   'bg-blue-100 text-blue-800',
@@ -230,18 +243,32 @@ function BookingsPageContent() {
       ) : view === 'grid' ? (
         <RoomGrid bookings={bookings} rooms={tabRooms} rangeStart={rangeStart} rangeEnd={rangeEnd} />
       ) : (
-        <BookingList bookings={bookings} showAll={showAll} setShowAll={setShowAll} onTogglePaid={async (id, totalAmount, currentlyPaid) => {
-          const patch = currentlyPaid
-            ? { status: 'unpaid_quoted', depositPaid: '0', balanceDue: totalAmount }
-            : { status: 'fully_paid', depositPaid: totalAmount, balanceDue: '0' }
-          await fetch(`/api/bookings/${id}`, {
+        <BookingList bookings={bookings} showAll={showAll} setShowAll={setShowAll} onTogglePaid={async (row, currentlyPaid) => {
+          // Marking paid records the outstanding balance as a payment today; un-marking
+          // clears the booking's payments (after a confirm, since that loses their dates).
+          const { booking } = row
+          const existing = paymentsOf(row)
+          let payments: Payment[]
+          if (currentlyPaid) {
+            if (existing.length && !confirm(`Remove all ${existing.length} recorded payment${existing.length === 1 ? '' : 's'} for ${booking.guestName} and mark it unpaid?`)) return
+            payments = []
+          } else {
+            const balance = Math.round((parseFloat(booking.totalAmount) - existing.reduce((s, p) => s + p.amount, 0)) * 100) / 100
+            payments = balance > 0
+              ? [...existing, { amount: balance, paidOn: todaySA(), method: booking.paymentMethod, note: 'Balance (marked paid from the list)' }]
+              : existing
+          }
+          const status = currentlyPaid ? 'unpaid_quoted' : 'fully_paid'
+          const res = await fetch(`/api/bookings/${booking.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(patch),
+            body: JSON.stringify({ status, payments }),
           })
+          if (!res.ok) { alert('Could not update the payment. Please try again.'); return }
+          const updated = await res.json()
           setBookings(prev => prev.map(b =>
-            b.booking.id === id
-              ? { ...b, booking: { ...b.booking, ...patch } }
+            b.booking.id === booking.id
+              ? { ...b, booking: { ...b.booking, ...updated }, payments: updated.payments ?? payments }
               : b
           ))
         }} />
@@ -403,7 +430,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
   bookings: Booking[]
   showAll: boolean
   setShowAll: (v: boolean | ((prev: boolean) => boolean)) => void
-  onTogglePaid: (id: number, totalAmount: string, currentlyPaid: boolean) => Promise<void>
+  onTogglePaid: (row: Booking, currentlyPaid: boolean) => Promise<void>
 }) {
   const [sort, setSort]               = useState<{ key: SortKey; dir: SortDir }>({ key: 'checkIn', dir: 'asc' })
   const [search, setSearch]           = useState('')
@@ -471,12 +498,13 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
   const isAllPayment = paymentMethodFilters.size === 0
 
   const filtered = bookings
-    .filter(({ booking, rooms: bookingRooms }) => {
+    .filter(row => {
+      const { booking, rooms: bookingRooms } = row
       if (booking.status === 'cancelled' && !showCancelled) return false
       if (!isAll && !statusFilters.has(booking.status)) return false
       if (!isAllPayment && !paymentMethodFilters.has(booking.paymentMethod ?? '')) return false
-      if (payDateFrom && (!booking.payDate || booking.payDate < payDateFrom)) return false
-      if (payDateTo && (!booking.payDate || booking.payDate > payDateTo)) return false
+      // A booking matches the pay-date filter when any of its payments falls in the range.
+      if ((payDateFrom || payDateTo) && !paymentsOf(row).some(p => inRange(p.paidOn, payDateFrom, payDateTo))) return false
       if (search) {
         const q = search.toLowerCase()
         return (
@@ -506,7 +534,14 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
       }
     })
 
-  const totalPaid = filtered.reduce((sum, { booking }) => sum + parseFloat(booking.depositPaid || '0'), 0)
+  // With a pay-date range set, only the payments received inside it count — that's the
+  // figure to reconcile against the bank for the period.
+  const dateFiltered = !!(payDateFrom || payDateTo)
+  const paidInRange = (b: Booking) => paymentsOf(b)
+    .filter(p => inRange(p.paidOn, payDateFrom, payDateTo))
+    .reduce((s, p) => s + p.amount, 0)
+  const totalPaid = filtered.reduce((sum, b) =>
+    sum + (dateFiltered ? paidInRange(b) : parseFloat(b.booking.depositPaid || '0')), 0)
 
   // Pagination applies only to what's rendered in the table — CSV export and the
   // paid-total summary above always operate on the full `filtered` set.
@@ -526,9 +561,10 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
     }
     const headers = [
       'Guest', 'Room(s)', 'Check-in', 'Check-out', 'Status', 'Source',
-      'Payment Method', 'Invoice #', 'Pay Date', 'Total Amount', 'Amount Paid', 'Balance Due', 'Notes',
+      'Payment Method', 'Invoice #', 'Last Pay Date', 'Total Amount', 'Amount Paid', 'Balance Due',
+      ...(dateFiltered ? ['Paid In Range'] : []), 'Payments', 'Notes',
     ]
-    const rows = filtered.map(({ booking, rooms: bookingRooms }) => [
+    const rows = filtered.map(row => { const { booking, rooms: bookingRooms } = row; return [
       booking.guestName,
       bookingRooms.map(r => r.name).join(' / '),
       booking.checkIn,
@@ -541,8 +577,10 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
       booking.totalAmount,
       booking.depositPaid,
       booking.balanceDue,
+      ...(dateFiltered ? [paidInRange(row).toFixed(2)] : []),
+      paymentsOf(row).map(p => `${p.paidOn} R${p.amount.toFixed(2)}${p.method ? ` ${p.method}` : ''}`).join(' | '),
       booking.notes,
-    ])
+    ] })
     const csv = [headers, ...rows].map(row => row.map(esc).join(',')).join('\r\n')
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }) // BOM so Excel reads UTF-8 correctly
     const url = URL.createObjectURL(blob)
@@ -618,7 +656,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
             <Download size={13} /> Download CSV
           </button>
           <span className="text-xs text-gray-400 ml-auto">
-            {filtered.length} of {bookings.length} · Paid total {fmt(totalPaid)}
+            {filtered.length} of {bookings.length} · {dateFiltered ? 'Received in range' : 'Paid total'} {fmt(totalPaid)}
           </span>
         </div>
 
@@ -711,7 +749,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
                 <th className="px-4 py-3 text-left text-gray-500 font-medium">Source</th>
                 <th className="px-4 py-3 text-left text-gray-500 font-medium">Payment</th>
                 <th className="px-4 py-3 text-left text-gray-500 font-medium">Invoice #</th>
-                {th('Pay Date', 'payDate')}
+                {th('Payments', 'payDate')}
                 {th('Total', 'totalAmount', 'right')}
                 {th('Paid', 'depositPaid', 'right')}
                 {th('Balance', 'balanceDue', 'right')}
@@ -720,7 +758,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {paged.map(({ booking, rooms: bookingRooms }) => (
+              {paged.map(row => { const { booking, rooms: bookingRooms } = row; const pays = paymentsOf(row); return (
                 <tr key={booking.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 font-medium text-gray-900">{booking.guestName}</td>
                   <td className="px-4 py-3 text-gray-600">{bookingRooms.map(r => r.name).join(', ')}</td>
@@ -746,7 +784,20 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
                   <td className="px-4 py-3 text-gray-500 text-xs">
                     {booking.invoiceNumber === 'N/A' ? '#N/A' : (booking.invoiceNumber || '—')}
                   </td>
-                  <td className="px-4 py-3 text-gray-500 text-xs">{booking.payDate ? fmtDate(booking.payDate) : '—'}</td>
+                  <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
+                    {pays.length === 0 ? (booking.payDate ? fmtDate(booking.payDate) : '—') : (
+                      <div className="space-y-0.5">
+                        {pays.map((p, i) => (
+                          <div key={p.id ?? i}
+                            title={[p.method, p.note].filter(Boolean).join(' · ') || undefined}
+                            className={cn(dateFiltered && !inRange(p.paidOn, payDateFrom, payDateTo) && 'opacity-40')}>
+                            {fmtDate(p.paidOn)} <span className="text-gray-700">R {p.amount.toFixed(0)}</span>
+                            {p.method && <span className="text-gray-400"> · {p.method}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-right text-gray-700">R {parseFloat(booking.totalAmount).toFixed(0)}</td>
                   <td className="px-4 py-3 text-right text-gray-700">R {parseFloat(booking.depositPaid).toFixed(0)}</td>
                   <td className={cn('px-4 py-3 text-right font-medium text-xs', parseFloat(booking.balanceDue) > 0 ? 'text-red-600' : 'text-green-600')}>
@@ -759,7 +810,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
                         <button
                           onClick={async () => {
                             setPaying(booking.id)
-                            await onTogglePaid(booking.id, booking.totalAmount, isPaid)
+                            await onTogglePaid(row, isPaid)
                             setPaying(null)
                           }}
                           disabled={paying === booking.id}
@@ -781,7 +832,7 @@ function BookingList({ bookings, showAll, setShowAll, onTogglePaid }: {
                     </Link>
                   </td>
                 </tr>
-              ))}
+              ) })}
             </tbody>
           </table>
           </div>

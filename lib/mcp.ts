@@ -4,7 +4,7 @@ import {
   saveReport, totalCashInputs, upsertActuals,
 } from '@/lib/budget'
 import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
-import { BookingError, checkAvailability, createBooking, findBookings, getBooking, listRooms, updateBooking } from '@/lib/booking-tools'
+import { BookingError, addBookingPayment, checkAvailability, createBooking, findBookings, getBooking, listRooms, updateBooking } from '@/lib/booking-tools'
 import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '@/lib/booking-rules'
 
 // A minimal MCP server (Streamable HTTP, stateless, JSON responses only) for the monthly
@@ -20,9 +20,11 @@ const INSTRUCTIONS =
   'read-only QuickBooks Online (qbo_* tools: reports, account lines, queries; nothing can be changed ' +
   'in QuickBooks from here). Read list_mappings before mapping anything: it holds the rules the owner ' +
   'approved, keyed by QuickBooks account id. Amounts are ZAR. ' +
-  'Guest bookings (the CRM): list_rooms, check_availability, find_bookings and get_booking read; create_booking and ' +
-  'update_booking write, and refuse any booking that breaks the house rules, listing every problem. Every booking field ' +
-  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save.'
+  'Guest bookings (the CRM): list_rooms, check_availability, find_bookings and get_booking read; create_booking, ' +
+  'update_booking and add_booking_payment write, and refuse any booking that breaks the house rules, listing every problem. Every booking field ' +
+  'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save. ' +
+  'A booking can have several payments on different dates (deposit, then balance): each is kept with its own amount, date ' +
+  'and method; record a new one with add_booking_payment.'
 
 export function checkMcpAuth(header: string | null): boolean {
   const expected = process.env.MCP_API_TOKEN
@@ -223,14 +225,29 @@ const bookingFields = {
   adults: { type: 'integer', minimum: 1 },
   children: { type: 'integer', minimum: 0, default: 0 },
   total_amount: { type: 'number', description: 'Total for the stay in rand' },
-  deposit_paid: { type: 'number', default: 0, description: 'Paid so far in rand; equals total_amount when fully paid' },
+  deposit_paid: { type: 'number', default: 0, description: 'Paid so far in rand; equals total_amount when fully paid. Prefer payments, which keeps each payment\'s date; this is the sum of them' },
   vat_included: { type: 'boolean', description: 'Whether total_amount includes VAT' },
   commission_amount: { type: ['number', 'null'], description: 'Booking.com / LekkeSlaap commission incl VAT; required for those sources' },
   status: { type: 'string', enum: [...BOOKING_STATUSES], description: 'unpaid_quoted = nothing paid; deposit_paid = part paid; fully_paid; booking_site = Booking.com/LekkeSlaap took payment; cancelled' },
   source: { type: 'string', enum: [...BOOKING_SOURCES] },
   source_other: { type: ['string', 'null'], description: 'Where the booking came from, when source is other' },
   payment_method: { type: ['string', 'null'], enum: [...PAYMENT_METHODS, null] },
-  pay_date: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Date paid, YYYY-MM-DD; required once anything is paid' },
+  pay_date: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Date paid, YYYY-MM-DD, with deposit_paid; required once anything is paid. With payments it is the latest payment\'s date' },
+  payments: {
+    type: 'array',
+    description: 'Every payment received, each with its own date (e.g. a deposit, then the balance). Replaces the booking\'s payments; deposit_paid and pay_date follow from it',
+    items: {
+      type: 'object',
+      properties: {
+        amount: { type: 'number', exclusiveMinimum: 0, description: 'Rand' },
+        paid_on: date('Date the money came in'),
+        method: { type: ['string', 'null'], enum: [...PAYMENT_METHODS, null] },
+        note: { type: ['string', 'null'] },
+      },
+      required: ['amount', 'paid_on'],
+      additionalProperties: false,
+    },
+  },
   invoice_number: { type: ['string', 'null'], description: `Invoice number, or "${NO_INVOICE}" for no invoice` },
   special_requests: { type: ['string', 'null'] },
   notes: { type: ['string', 'null'], description: 'Internal notes' },
@@ -305,7 +322,7 @@ const BOOKING_TOOLS: Tool[] = [
     name: 'update_booking',
     title: 'Change a booking',
     description:
-      'Change fields on a booking (e.g. record a payment, fill in an invoice number, move dates or rooms, cancel with status cancelled). ' +
+      'Change fields on a booking (e.g. correct its payments, fill in an invoice number, move dates or rooms, cancel with status cancelled). ' +
       'The booking is checked as a whole after the change, so gaps on an older booking must be filled in the same call. ' +
       'Send only the fields that change.',
     inputSchema: {
@@ -319,6 +336,27 @@ const BOOKING_TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     run: a => updateBooking(a as Parameters<typeof updateBooking>[0]),
+  },
+  {
+    name: 'add_booking_payment',
+    title: 'Record a payment on a booking',
+    description:
+      'Add one payment to a booking (a deposit, a part payment or the balance), keeping the earlier payments and their dates. ' +
+      'The paid amount, balance and status follow: part paid = deposit_paid, all paid = fully_paid. Checked like update_booking.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'integer' },
+        amount: { type: 'number', exclusiveMinimum: 0, description: 'Rand received' },
+        paid_on: date('Date the money came in'),
+        method: { type: ['string', 'null'], enum: [...PAYMENT_METHODS, null], description: 'Defaults to the booking\'s payment method' },
+        note: { type: ['string', 'null'] },
+        dry_run: dryRun,
+      },
+      required: ['id', 'amount', 'paid_on'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: a => addBookingPayment(a as Parameters<typeof addBookingPayment>[0]),
   },
 ]
 

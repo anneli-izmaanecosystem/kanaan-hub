@@ -4,7 +4,9 @@ import { db, bookings, rooms, bookingRooms } from '@/lib/db'
 import { bookingClashMessage } from '@/lib/booking-clash'
 import { eq, and, gt, gte, lt, lte, sql, inArray } from 'drizzle-orm'
 import { checkRatelimit } from '@/lib/ratelimit'
-import { monthEndDate } from '@/lib/date-sa'
+import { monthEndDate, todaySA } from '@/lib/date-sa'
+import { cleanPayments, summarisePayments, type BookingPayment } from '@/lib/booking-payments'
+import { paymentsFor, replacePayments } from '@/lib/booking-payments-db'
 
 export async function GET(req: NextRequest) {
   const { userId } = await auth()
@@ -43,9 +45,11 @@ export async function GET(req: NextRequest) {
         .where(inArray(bookingRooms.bookingId, bookingIds))
     : []
 
+  const payments = await paymentsFor(bookingIds)
+
   const result = rows.map((r: any) => {
     const linked = allRoomLinks.filter(l => l.bookingId === r.booking.id).map(l => l.room)
-    return { ...r, rooms: linked.length ? linked : [r.room] }
+    return { ...r, rooms: linked.length ? linked : [r.room], payments: payments.get(r.booking.id) ?? [] }
   })
 
   return NextResponse.json(result)
@@ -62,7 +66,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const { roomId, roomIds, guestName, contact, idNumber, checkIn, checkOut, adults, children,
             totalAmount, depositPaid, vatIncluded, commissionAmount, specialRequests, status, source, sourceOther,
-            paymentMethod, invoiceNumber, payDate, notes } = body
+            paymentMethod, invoiceNumber, payDate, notes, payments: rawPayments } = body
 
     const selectedRoomIds: number[] = Array.isArray(roomIds) && roomIds.length
       ? roomIds.map((id: any) => parseInt(id))
@@ -96,8 +100,21 @@ export async function POST(req: NextRequest) {
     const nights  = checkOut ? Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 86_400_000) : 0
     // '??' doesn't catch an empty string — an unset amount field must fall back to '0'
     // too, or parseFloat('') produces NaN, which Postgres numeric happily stores as-is.
-    const deposit = parseFloat(depositPaid || '0')
     const total   = parseFloat(totalAmount || '0')
+
+    // The form sends each payment (amount, date, method). An older caller that only sends
+    // depositPaid gets that recorded as one payment, dated payDate or today.
+    let payments: BookingPayment[]
+    if (Array.isArray(rawPayments)) {
+      const checked = cleanPayments(rawPayments)
+      if (checked.errors.length) return NextResponse.json({ error: checked.errors.join(' ') }, { status: 400 })
+      payments = checked.payments
+    } else {
+      const legacy = parseFloat(depositPaid || '0')
+      payments = legacy > 0 ? [{ amount: legacy, paidOn: payDate || todaySA(), method: paymentMethod || null, note: null }] : []
+    }
+    const summary = summarisePayments(payments, total)
+    const latestMethod = [...payments].reverse().find(p => p.method)?.method ?? null
 
     const [booking] = await db.insert(bookings).values({
       roomId:   selectedRoomIds[0] ?? null,
@@ -110,17 +127,17 @@ export async function POST(req: NextRequest) {
       children: parseInt(children || '0'),
       nights,
       totalAmount:  String(total),
-      depositPaid:  String(deposit),
-      balanceDue:   String(total - deposit),
+      depositPaid:  String(summary.depositPaid),
+      balanceDue:   String(summary.balanceDue),
       vatIncluded:  vatIncluded ?? true,
       commissionAmount: commissionAmount || null,
       specialRequests, notes,
       source:        source || null,
       sourceOther:   source === 'other' ? (sourceOther || null) : null,
       status:        status ?? 'unpaid_quoted',
-      paymentMethod: paymentMethod ?? null,
+      paymentMethod: paymentMethod || latestMethod,
       invoiceNumber: invoiceNumber ?? null,
-      payDate:       payDate || null,
+      payDate:       summary.payDate,
     }).returning()
 
     // The database's clash guard catches what the check above can miss (two saves at
@@ -135,6 +152,7 @@ export async function POST(req: NextRequest) {
       await db.delete(bookings).where(eq(bookings.id, booking.id))
       return NextResponse.json({ error: clash }, { status: 409 })
     }
+    await replacePayments(booking.id, payments)
 
     return NextResponse.json(booking, { status: 201 })
   } catch (err: any) {

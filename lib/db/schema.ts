@@ -99,6 +99,20 @@ export const bookingRooms = pgTable('booking_rooms', {
   roomId:    integer('room_id').notNull().references(() => rooms.id),
 }, t => [unique().on(t.bookingId, t.roomId)])
 
+// Each payment a guest makes towards a booking (a deposit, then the balance, often on
+// different dates and by different methods). bookings.depositPaid, balanceDue and payDate
+// are kept as the running summary of these rows: the sum, total minus the sum, and the
+// latest payment date. lib/booking-payments.ts does the arithmetic.
+export const bookingPayments = pgTable('booking_payments', {
+  id:        serial('id').primaryKey(),
+  bookingId: integer('booking_id').notNull().references(() => bookings.id, { onDelete: 'cascade' }),
+  amount:    numeric('amount', { precision: 10, scale: 2 }).notNull(),
+  paidOn:    date('paid_on').notNull(),
+  method:    text('method'), // 'Card' | 'Cash' | 'EFT' | 'Online'
+  note:      text('note'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+})
+
 // ── Entities (Kanaan / Plant Hire / Investment Project) ───────────────────────
 export const entities = pgTable('entities', {
   id:             serial('id').primaryKey(),

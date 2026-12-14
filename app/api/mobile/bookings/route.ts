@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { checkMobileAuth } from '@/lib/mobile-auth'
 import { db, bookings, rooms, bookingRooms } from '@/lib/db'
 import { bookingClashMessage } from '@/lib/booking-clash'
+import { todaySA } from '@/lib/date-sa'
+import { cleanPayments, summarisePayments, type BookingPayment } from '@/lib/booking-payments'
+import { replacePayments } from '@/lib/booking-payments-db'
 import { eq, and, or, lt, lte, gte, gt, desc, inArray, sql } from 'drizzle-orm'
 
 // GET /api/mobile/bookings?days=3         — upcoming check-ins within `days`, plus bookings
@@ -71,7 +74,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const { roomIds, guestName, contact, idNumber, checkIn, checkOut, adults, children,
             totalAmount, depositPaid, specialRequests, status, source, sourceOther, paymentMethod,
-            invoiceNumber, payDate, notes } = body
+            invoiceNumber, payDate, notes, payments: rawPayments } = body
 
     const selectedRoomIds: number[] = Array.isArray(roomIds) ? roomIds.map((rid: any) => parseInt(rid)) : []
 
@@ -99,8 +102,19 @@ export async function POST(req: NextRequest) {
     const nights  = checkOut ? Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 86_400_000) : 0
     // '??' doesn't catch an empty string — an unset amount field must fall back to '0'
     // too, or parseFloat('') produces NaN, which Postgres numeric happily stores as-is.
-    const deposit = parseFloat(depositPaid || '0')
     const total   = parseFloat(totalAmount || '0')
+
+    // Each payment with its own date; an app that only sends depositPaid gets one payment.
+    let payments: BookingPayment[]
+    if (Array.isArray(rawPayments)) {
+      const checked = cleanPayments(rawPayments)
+      if (checked.errors.length) return NextResponse.json({ error: checked.errors.join(' ') }, { status: 400 })
+      payments = checked.payments
+    } else {
+      const legacy = parseFloat(depositPaid || '0')
+      payments = legacy > 0 ? [{ amount: legacy, paidOn: payDate || todaySA(), method: paymentMethod || null, note: null }] : []
+    }
+    const summary = summarisePayments(payments, total)
 
     const [booking] = await db.insert(bookings).values({
       roomId: selectedRoomIds[0],
@@ -113,15 +127,15 @@ export async function POST(req: NextRequest) {
       children: parseInt(children || '0'),
       nights,
       totalAmount:  String(total),
-      depositPaid:  String(deposit),
-      balanceDue:   String(Math.max(0, total - deposit)),
+      depositPaid:  String(summary.depositPaid),
+      balanceDue:   String(Math.max(0, summary.balanceDue)),
       specialRequests, notes,
       source:        source || 'direct_walkin',
       sourceOther:   source === 'other' ? (sourceOther || null) : null,
       status:        status ?? 'unpaid_quoted',
       paymentMethod: paymentMethod ?? null,
       invoiceNumber: invoiceNumber ?? null,
-      payDate:       payDate || null,
+      payDate:       summary.payDate,
     }).returning()
 
     // Backstop for two saves at once — see the web route.
@@ -133,6 +147,7 @@ export async function POST(req: NextRequest) {
       await db.delete(bookings).where(eq(bookings.id, booking.id))
       return NextResponse.json({ error: clash }, { status: 409 })
     }
+    await replacePayments(booking.id, payments)
 
     return NextResponse.json(booking, { status: 201 })
   } catch (err: any) {
