@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useState, useEffect } from 'react'
 import { usePathname } from 'next/navigation'
 import { UserButton } from '@clerk/nextjs'
-import { LayoutDashboard, CalendarDays, Car, DollarSign, MessageSquare, MessageCircle, Fuel, Users, Tag, AlertTriangle, Receipt, ChevronsLeft, ChevronsRight, Wallet } from 'lucide-react'
+import { LayoutDashboard, CalendarDays, Car, DollarSign, MessageSquare, MessageCircle, Fuel, Users, Tag, AlertTriangle, Receipt, ChevronsLeft, ChevronsRight, Wallet, FileText } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const COLLAPSED_KEY = 'sidebar-collapsed'
@@ -17,6 +17,7 @@ const nav = [
   { href: '/dashboard/pricelist', label: 'Pricelist', icon: Tag },
   { href: '/dashboard/payroll', label: 'Payroll', icon: DollarSign },
   { href: '/dashboard/staff', label: 'Staff', icon: Users },
+  { href: '/dashboard/templates', label: 'Templates', icon: FileText },
   { href: '/dashboard/fuel', label: 'Fuel Log', icon: Fuel },
   { href: '/dashboard/budget', label: 'Budget', icon: Wallet },
   { href: '/dashboard/invoices-inbox', label: 'Invoices Inbox', icon: Receipt },
