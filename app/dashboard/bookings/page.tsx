@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, Suspense } from 'react'
 import Link from 'next/link'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
-import { Plus, Grid3X3, List, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, ChevronsUpDown, Search, X, Pencil, CheckCircle, Circle, RefreshCw, Tag, Download } from 'lucide-react'
+import { Plus, Grid3X3, List, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, ChevronsUpDown, Search, X, Pencil, CheckCircle, Circle, RefreshCw, Tag, Download, UtensilsCrossed } from 'lucide-react'
 import { fmtDate, fmt, cn } from '@/lib/utils'
 import { todaySA, addDaysSA } from '@/lib/date-sa'
 import { isBookingIncomplete, missingBookingFields, FIELD_LABELS } from '@/lib/booking-completeness'
@@ -162,6 +162,10 @@ function BookingsPageContent() {
           <Link href="/dashboard/bookings/sync" title="Booking.com Sync"
             className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500 hover:bg-gray-50 hover:text-gray-900">
             <RefreshCw size={16} />
+          </Link>
+          <Link href="/dashboard/bookings/extras" title="Extras report (food and drinks, day trips, transfers)"
+            className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500 hover:bg-gray-50 hover:text-gray-900">
+            <UtensilsCrossed size={16} />
           </Link>
           <Link href="/dashboard/pricelist" title="Pricelist"
             className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500 hover:bg-gray-50 hover:text-gray-900">
