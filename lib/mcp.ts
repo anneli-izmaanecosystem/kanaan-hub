@@ -25,7 +25,8 @@ const INSTRUCTIONS =
   'update_booking and add_booking_payment write, and refuse any booking that breaks the house rules, listing every problem. Every booking field ' +
   'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save. ' +
   'A booking can have several payments on different dates (deposit, then balance): each is kept with its own amount, date ' +
-  'and method; record a new one with add_booking_payment. ' +
+  'and method; record a new one with add_booking_payment. Extra charges (food and drinks, day trips, transfers) are kept apart ' +
+  'from the room in extras (update_booking); totals.balance_owed is what the guest owes in all. ' +
   'Transfers (Dispatch board, the WhatsApp car service): list_trips and get_trip read; create_trip adds a transfer arranged ' +
   'outside the chat (phone, email) and update_trip corrects one while it still waits for a driver. Both send nobody anything: ' +
   'the trip waits on the board until the owner allocates a driver there. Times are South African. Run with dry_run first, ' +
@@ -259,6 +260,33 @@ const bookingFields = {
 }
 const dryRun = { type: 'boolean', default: false, description: 'Check everything and show what would be saved, without saving' }
 
+// Extra charges beyond the room. Their own list, so total_amount, deposit_paid and
+// balance_due keep meaning the room only.
+const extrasField = {
+  type: 'array',
+  description:
+    'Extra charges beyond the room: food and drinks, day trips, transfers. Replaces the booking\'s extras (send the full list; [] removes them). ' +
+    'Food and drinks is Kanaan revenue. For a day trip or transfer only sto_received (Kanaan\'s commission) is revenue; the rest is owed to the vendor. ' +
+    'Changing extras alone leaves the room fields as they are',
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: ['food_drinks', 'day_trip', 'transfer'] },
+      description: { type: 'string', description: 'e.g. Breakfast, Beer, Kruger day trip' },
+      charge_date: date('Date of the charge'),
+      amount: { type: 'number', exclusiveMinimum: 0, description: 'What the guest pays, rand' },
+      vendor_name: { type: ['string', 'null'], description: 'Day trips and transfers: who runs it (required for those)' },
+      vendor_vat_registered: { type: ['boolean', 'null'], description: 'Day trips and transfers: whether the vendor is VAT registered' },
+      sto_received: { type: ['number', 'null'], minimum: 0, description: 'Day trips and transfers: the commission Kanaan keeps, rand (0 when passed through with none). Required for those' },
+      paid_amount: { type: 'number', minimum: 0, default: 0, description: 'Paid by the guest towards this charge, rand' },
+      paid_on: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Date paid, required once something is paid' },
+      paid_method: { type: ['string', 'null'], enum: [...PAYMENT_METHODS, null] },
+    },
+    required: ['type', 'description', 'charge_date', 'amount'],
+    additionalProperties: false,
+  },
+}
+
 const BOOKING_TOOLS: Tool[] = [
   {
     name: 'list_rooms',
@@ -283,7 +311,7 @@ const BOOKING_TOOLS: Tool[] = [
   {
     name: 'find_bookings',
     title: 'Find bookings',
-    description: 'Bookings overlapping a date range and/or matching a guest name or status, newest first, each with the fields the Hub flags as missing. incomplete_only lists bookings still missing payment method, source or invoice.',
+    description: 'Bookings overlapping a date range and/or matching a guest name or status, newest first, each with the fields the Hub flags as missing, its extra charges and its totals (room, food and drinks, trips and transfers, balance_owed). incomplete_only lists bookings still missing payment method, source or invoice.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -301,7 +329,7 @@ const BOOKING_TOOLS: Tool[] = [
   {
     name: 'get_booking',
     title: 'One booking',
-    description: 'One booking in full, with its rooms and missing fields.',
+    description: 'One booking in full, with its rooms, missing fields, extra charges (food and drinks, day trips, transfers) and totals. totals.balance_owed is everything the guest still owes: the room balance plus unpaid extras.',
     inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'], additionalProperties: false },
     annotations: { readOnlyHint: true },
     run: a => getBooking(a.id as number),
@@ -327,14 +355,14 @@ const BOOKING_TOOLS: Tool[] = [
     name: 'update_booking',
     title: 'Change a booking',
     description:
-      'Change fields on a booking (e.g. correct its payments, fill in an invoice number, move dates or rooms, cancel with status cancelled). ' +
+      'Change fields on a booking (e.g. correct its payments, fill in an invoice number, move dates or rooms, cancel with status cancelled, record extras). ' +
       'The booking is checked as a whole after the change, so gaps on an older booking must be filled in the same call. ' +
       'Send only the fields that change.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'integer' },
-        changes: { type: 'object', properties: bookingFields, additionalProperties: false },
+        changes: { type: 'object', properties: { ...bookingFields, extras: extrasField }, additionalProperties: false },
         dry_run: dryRun,
       },
       required: ['id', 'changes'], additionalProperties: false,
