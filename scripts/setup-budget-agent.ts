@@ -8,11 +8,13 @@
 //   npx tsx scripts/setup-budget-agent.ts --test-run --month=2026-10 [--out=<file>]
 //        a test session that reads everything but writes nothing to the Hub (see TEST_MESSAGE)
 //
-// Uses ANTHROPIC_API_KEY and MCP_API_TOKEN from .env.local. Neither is printed. Raw HTTP
-// rather than the SDK: the installed SDK predates deployments and session budgets.
+// Uses BUDGET_AGENT_ANTHROPIC_KEY (an Anthropic Console API key for the org that runs the
+// agent) and MCP_API_TOKEN from .env.local. Neither is printed. It is a separate entry from
+// ANTHROPIC_API_KEY because `vercel env pull` rewrites that one (as an empty placeholder).
+// Raw HTTP rather than the SDK: the installed SDK predates deployments and session budgets.
 
 import { config } from 'dotenv'
-config({ path: '.env.local', quiet: true })
+config({ path: '.env.local', quiet: true, override: true }) // the file wins over the shell
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import path from 'path'
 
@@ -29,8 +31,8 @@ const flag = (f: string) => args.includes(f)
 const opt = (name: string) => args.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3)
 
 async function api<T = any>(method: 'GET' | 'POST', p: string, body?: unknown): Promise<T> {
-  const key = process.env.ANTHROPIC_API_KEY
-  if (!key) throw new Error('ANTHROPIC_API_KEY is not set in .env.local')
+  const key = process.env.BUDGET_AGENT_ANTHROPIC_KEY
+  if (!key) throw new Error('BUDGET_AGENT_ANTHROPIC_KEY is not set in .env.local')
   const res = await fetch(`https://api.anthropic.com${p}`, {
     method,
     headers: {
