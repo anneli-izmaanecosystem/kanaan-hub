@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Phone, MapPin, CreditCard, AlertTriangle } from 'lucide-react'
+import { Phone, MapPin, CreditCard, AlertTriangle, Plus } from 'lucide-react'
 import { cn, formatPhone, getJson } from '@/lib/utils'
+import { TripForm, type EditableTrip } from './trip-form'
 
 type Driver = { name: string; phone: string; plate: string; vehicle: string | null }
 type Trip = {
@@ -14,6 +15,7 @@ type Trip = {
   paymentMethod: 'card' | 'paystack' | null  // how a paid trip was paid: the driver's card machine, or Paystack
   passengers: number | null  // what the driver typed at the pickup; null until then
   driver: Driver | null
+  addedByHand?: boolean  // entered on this board for a guest who phoned or emailed
 }
 type DriverRow = { id: number; name: string; plate: string; onDuty: boolean; active: boolean }
 
@@ -95,6 +97,8 @@ export default function TransfersTodayPage() {
   const [error, setError] = useState<string | null>(null)
   // Kept apart from `error` (a refused action) so the 30s refresh does not clear that.
   const [loadError, setLoadError] = useState<string | null>(null)
+  // The Add / Edit trip form: null when closed, 'new' to add, or the trip being corrected.
+  const [form, setForm] = useState<EditableTrip | 'new' | null>(null)
 
   // Every trip comes back; the status filter and the order are applied below, so switching
   // the filter needs no reload.
@@ -152,10 +156,16 @@ export default function TransfersTodayPage() {
             {STATUS_FILTERS.map(f => <option key={f.value} value={f.value}>{f.label} ({inFilter(f.value).length})</option>)}
           </select>
         </label>
+        <div className="flex flex-wrap items-center gap-3">
         <p className="text-xs text-gray-400">
           {shown.length} trip{shown.length === 1 ? '' : 's'}, newest request first ·{' '}
           {onDuty.length} driver{onDuty.length === 1 ? '' : 's'} on duty · refreshes every 30s
         </p>
+        <button onClick={() => setForm('new')}
+          className="flex items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-gray-700">
+          <Plus size={14} /> Add trip
+        </button>
+        </div>
       </div>
 
       {loadError && (
@@ -180,23 +190,32 @@ export default function TransfersTodayPage() {
         <div className="rounded-xl border border-gray-200 bg-white p-10 text-center">
           <p className="text-sm text-gray-500">{status === 'all' ? 'No trips yet.' : `No ${status} trips.`}</p>
           <p className="mt-1 text-xs text-gray-400">
-            Trips appear here the moment a guest finishes booking on WhatsApp.
+            Trips appear here the moment a guest finishes booking on WhatsApp. Use Add trip for a guest who phones or emails.
           </p>
         </div>
       )}
 
-      <TripList trips={shown} drivers={onDuty} act={act} busy={busy} />
+      <TripList trips={shown} drivers={onDuty} act={act} busy={busy} edit={t => setForm(t)} />
+
+      {form && (
+        <TripForm
+          trip={form === 'new' ? null : form}
+          onClose={() => setForm(null)}
+          onSaved={() => { setForm(null); load() }}
+        />
+      )}
     </div>
   )
 }
 
 function TripList({
-  trips, drivers, act, busy,
+  trips, drivers, act, busy, edit,
 }: {
   trips: Trip[]
   drivers: DriverRow[]
   act: (id: number, action: string, extra?: Record<string, unknown>) => void
   busy: number | null
+  edit: (t: Trip) => void
 }) {
   return (
     <div className="flex flex-col gap-2">
@@ -206,6 +225,9 @@ function TripList({
         // Amber wants a decision; a trip that is over fades back.
         const highlight = NEEDS_ACTION.has(t.status)
         const muted = !highlight && !LIVE.has(t.status)
+        // Added here and not yet confirmed to anyone: it can still be corrected, and taking
+        // it off sends the guest nothing.
+        const quiet = !!t.addedByHand && t.status === 'requested' && !t.driver
 
         return (
           <div
@@ -225,6 +247,7 @@ function TripList({
                     <span className="text-xs font-medium text-green-700">{when(t.completedAt)}</span>
                   )}
                   <span className="text-xs text-gray-400 capitalize">{t.direction}</span>
+                  {t.addedByHand && <span className="text-xs text-gray-400">· added by hand</span>}
                   <span className="text-xs text-gray-400">· requested {when(t.createdAt)}</span>
                 </div>
 
@@ -284,7 +307,10 @@ function TripList({
                 <>
                   <Action onClick={() => act(t.id, 'complete')} disabled={busy === t.id}>Mark complete</Action>
                   <Action onClick={() => act(t.id, 'no_show')} disabled={busy === t.id}>No show</Action>
-                  <Action onClick={() => act(t.id, 'cancel')} disabled={busy === t.id} danger>Cancel trip</Action>
+                  {quiet && <Action onClick={() => edit(t)} disabled={busy === t.id}>Edit</Action>}
+                  <Action onClick={() => act(t.id, 'cancel')} disabled={busy === t.id} danger>
+                    {quiet ? 'Remove trip' : 'Cancel trip'}
+                  </Action>
                 </>
               )}
 

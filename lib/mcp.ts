@@ -6,6 +6,7 @@ import {
 import { accountLines, balanceSheet, connectionStatus, profitAndLoss, QboError, query as qboQuery } from '@/lib/qbo'
 import { BookingError, addBookingPayment, checkAvailability, createBooking, findBookings, getBooking, listRooms, updateBooking } from '@/lib/booking-tools'
 import { BOOKING_SOURCES, BOOKING_STATUSES, PAYMENT_METHODS, NO_INVOICE } from '@/lib/booking-rules'
+import { TripError, TRIP_PRESETS, createTrip, getTrip, listTrips, updateTrip } from '@/lib/trip-tools'
 
 // A minimal MCP server (Streamable HTTP, stateless, JSON responses only) for the monthly
 // budget agent, and for Claude to look up and enter guest bookings (the booking tools). Stateless means every POST stands alone: there is no session id and no
@@ -25,7 +26,11 @@ const INSTRUCTIONS =
   'is compulsory at Kanaan: fill them all, run with dry_run first, show the owner the booking and any warnings, then save. ' +
   'A booking can have several payments on different dates (deposit, then balance): each is kept with its own amount, date ' +
   'and method; record a new one with add_booking_payment. Extra charges (food and drinks, day trips, transfers) are kept apart ' +
-  'from the room in extras (update_booking); totals.balance_owed is what the guest owes in all.'
+  'from the room in extras (update_booking); totals.balance_owed is what the guest owes in all. ' +
+  'Transfers (Dispatch board, the WhatsApp car service): list_trips and get_trip read; create_trip adds a transfer arranged ' +
+  'outside the chat (phone, email) and update_trip corrects one while it still waits for a driver. Both send nobody anything: ' +
+  'the trip waits on the board until the owner allocates a driver there. Times are South African. Run with dry_run first, ' +
+  'show the owner the trip, then save.'
 
 export function checkMcpAuth(header: string | null): boolean {
   const expected = process.env.MCP_API_TOKEN
@@ -390,6 +395,82 @@ const BOOKING_TOOLS: Tool[] = [
 
 TOOLS.push(...BOOKING_TOOLS)
 
+const tripPlace = {
+  type: 'string',
+  description: `Where the car collects the guest (pickup) or takes them (drop): ${TRIP_PRESETS.join(', ')} (airport = Kruger Mpumalanga International Airport, MQP), or a place name such as a saved destination`,
+}
+const tripFields = {
+  direction: { type: 'string', enum: ['pickup', 'drop'], description: 'pickup: collect the guest at the place and bring them to the farm. drop: take the guest from the farm to the place' },
+  place: tripPlace,
+  date: date('Day of the trip, South African time'),
+  time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', description: 'HH:MM, 24-hour, South African time: when the car collects the guest (pickup), or leaves the farm (drop)' },
+  guest_name: { type: 'string' },
+  guest_phone: { type: 'string', description: 'The guest\'s phone, e.g. +27721184460: the driver calls it, and the guest is messaged on it once a driver is allocated' },
+  room_label: { type: ['string', 'null'], description: 'Room, e.g. Room 4' },
+  fare: { type: ['number', 'null'], minimum: 0, description: 'Rand. Leave out for the chat\'s tariff for the place' },
+  note: { type: 'string', description: 'Kept on the trip\'s history, e.g. flight number or how it was booked' },
+}
+
+const TRIP_TOOLS: Tool[] = [
+  {
+    name: 'list_trips',
+    title: 'Transfers on the Dispatch board',
+    description:
+      'Transfers departing between two dates (South African time, both inclusive; default today), soonest first: ' +
+      'direction, from and to, time, guest, room, phone, fare, status and driver. Cancelled, declined and no-show trips are left out unless include_finished.',
+    inputSchema: {
+      type: 'object',
+      properties: { from: date('First day'), to: date('Last day'), include_finished: { type: 'boolean', default: false } },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    run: a => listTrips(a as Parameters<typeof listTrips>[0]),
+  },
+  {
+    name: 'get_trip',
+    title: 'One transfer',
+    description: 'One transfer in full, with its history.',
+    inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+    run: a => getTrip(Number((a as { id: unknown }).id)),
+  },
+  {
+    name: 'create_trip',
+    title: 'Add a transfer',
+    description:
+      'Add a transfer arranged outside the WhatsApp chat (a guest who phoned or emailed). Nobody is messaged: it waits on the ' +
+      'Dispatch board as Waiting on you, and allocating a driver there confirms it to the guest and briefs the driver. ' +
+      'For an airport drop, time is when the car leaves the farm, not the flight time.',
+    inputSchema: {
+      type: 'object',
+      properties: { ...tripFields, dry_run: dryRun },
+      required: ['direction', 'place', 'date', 'time', 'guest_name', 'guest_phone'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: a => createTrip(a as Record<string, unknown>),
+  },
+  {
+    name: 'update_trip',
+    title: 'Correct a transfer',
+    description:
+      'Change a transfer that was added by hand and still waits for a driver; only the fields given change (date and time go together). ' +
+      'A trip booked in the chat, or one with a driver, cannot be changed here: cancel it on the board and add it again.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'integer' },
+        changes: { type: 'object', properties: tripFields, additionalProperties: false, minProperties: 1 },
+        dry_run: dryRun,
+      },
+      required: ['id', 'changes'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: a => updateTrip(a as Parameters<typeof updateTrip>[0]),
+  },
+]
+
+TOOLS.push(...TRIP_TOOLS)
+
 export type RpcRequest = { jsonrpc: '2.0'; id?: string | number | null; method: string; params?: Json }
 type RpcResponse = { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
 
@@ -429,7 +510,7 @@ export async function handleRpc(msg: RpcRequest): Promise<RpcResponse | null> {
       } catch (e) {
         // Input problems go back to the model as a tool error it can read and fix;
         // anything else is a server fault.
-        if (e instanceof BudgetError || e instanceof QboError || e instanceof BookingError) {
+        if (e instanceof BudgetError || e instanceof QboError || e instanceof BookingError || e instanceof TripError) {
           return ok(msg.id, { content: [{ type: 'text', text: e.message }], isError: true })
         }
         console.error('[mcp] tool failed', tool.name, e)

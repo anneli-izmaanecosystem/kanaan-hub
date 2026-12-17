@@ -11,15 +11,17 @@ import { NextResponse } from 'next/server'
 // KANAAN_BOT_URL is the service's base URL, e.g. https://backend-stage.labourlinksoftware.co.za/kanaan
 // KANAAN_BOT_SECRET is its INTERNAL_MIRROR_SECRET (sent as X-Internal-Secret).
 
+type BotAnswer = { ok: true; json: unknown } | { ok: false; status: number; error: string }
+
 /**
- * Sends a dashboard request to the WhatsApp service and returns its answer as this
- * route's response. Failures come back as `{ error }`, which is what the pages read.
+ * Sends a dashboard request to the WhatsApp service. A refusal comes back as a status and
+ * a sentence (FastAPI's `detail`), in the shape the pages and the MCP tools both read.
  */
-export async function forwardToBot(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<NextResponse> {
+export async function callBot(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<BotAnswer> {
   const base = process.env.KANAAN_BOT_URL
   const secret = process.env.KANAAN_BOT_SECRET
   if (!base || !secret) {
-    return NextResponse.json({ error: 'KANAAN_BOT_URL / KANAAN_BOT_SECRET are not set' }, { status: 503 })
+    return { ok: false, status: 503, error: 'KANAAN_BOT_URL / KANAAN_BOT_SECRET are not set' }
   }
 
   let res: Response
@@ -41,11 +43,11 @@ export async function forwardToBot(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', 
     const error = local && (err as Error).name !== 'TimeoutError'
       ? `The WhatsApp simulator is not running at ${base}. Start it with whatsapp-backend/sim/run-simulator.cmd (npm run dev starts it too).`
       : `WhatsApp service unreachable: ${(err as Error).message}`
-    return NextResponse.json({ error }, { status: 502 })
+    return { ok: false, status: 502, error }
   }
 
   const json = await res.json().catch(() => null)
-  if (res.ok) return NextResponse.json(json)
+  if (res.ok) return { ok: true, json }
 
   // FastAPI puts the reason in `detail`: a sentence for the service's own refusals, a
   // list of field errors when the request did not parse.
@@ -53,8 +55,19 @@ export async function forwardToBot(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', 
   const error = typeof detail === 'string' ? detail : `WhatsApp service: ${res.status} ${res.statusText}`.trim()
   if (res.status === 401) {
     // Our secret, not the signed-in user, was refused; passing 401 on would read as a logout.
-    return NextResponse.json({ error: 'WhatsApp service refused KANAAN_BOT_SECRET' }, { status: 502 })
+    return { ok: false, status: 502, error: 'WhatsApp service refused KANAAN_BOT_SECRET' }
   }
-  if (res.status === 422) return NextResponse.json({ error }, { status: 400 })
-  return NextResponse.json({ error }, { status: res.status >= 500 ? 502 : res.status })
+  if (res.status === 422) return { ok: false, status: 400, error }
+  return { ok: false, status: res.status >= 500 ? 502 : res.status, error }
+}
+
+/**
+ * Sends a dashboard request to the WhatsApp service and returns its answer as this
+ * route's response. Failures come back as `{ error }`, which is what the pages read.
+ */
+export async function forwardToBot(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<NextResponse> {
+  const answer = await callBot(method, path, body)
+  return answer.ok
+    ? NextResponse.json(answer.json)
+    : NextResponse.json({ error: answer.error }, { status: answer.status })
 }

@@ -21,7 +21,7 @@ export default function TransfersLayout({ children }: { children: React.ReactNod
       <div className="flex items-center gap-3 mb-5">
         <Car size={20} className="text-gray-600" />
         <h1 className="text-2xl font-semibold text-gray-900">Transportation</h1>
-        <span className="text-sm text-gray-400">Cars booked over WhatsApp</span>
+        <span className="text-sm text-gray-400">Cars booked over WhatsApp, or added here for guests who phone or email</span>
       </div>
 
       <nav className="flex gap-1 border-b border-gray-200 mb-6">

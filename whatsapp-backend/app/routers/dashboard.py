@@ -12,6 +12,7 @@ WhatsApp buttons, so the guest, driver and Anneli are told exactly as they would
 
 import math
 import re
+import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -24,9 +25,9 @@ from sqlalchemy.exc import IntegrityError
 from app.bot import hub_db
 from app.bot import trip as T
 from app.bot.hub_db import db_time, now
-from app.bot.places import distance_from_farm
+from app.bot.places import PRESETS, distance_from_farm, preset_place, resolve_place, round_trip_km
 from app.bot.roles import to_e164
-from app.bot.settings_store import load_settings
+from app.bot.settings_store import fare_for, load_settings
 from app.routers.bot import _require_bot
 from app.routers.internal import require_internal_secret
 
@@ -38,7 +39,7 @@ router = APIRouter(
 OPEN_STATUSES = ("requested", "allocated", "driver_en_route", "driver_waiting", "in_progress")
 # A driver on one of these has been named to the guest, so they cannot be removed.
 LIVE_STATUSES = ("allocated", "driver_en_route", "driver_waiting", "in_progress")
-TRIP_ACTIONS = ("allocate", "cancel", "complete", "no_show")
+TRIP_ACTIONS = ("allocate", "cancel", "complete", "no_show", "edit")
 
 
 # ── JSON in Drizzle's shape ──────────────────────────────────────────────────
@@ -214,6 +215,7 @@ def list_trips(scope: str = "today"):
         rs = c.execute(stmt.order_by(Tr.c.scheduled_at.desc()).limit(200)).mappings().all()
     by_card = _card_paid(r["id"] for r in rs if r["captured_at"])
     passengers = _passengers(r["id"] for r in rs)
+    by_hand = _added_by_hand(r["id"] for r in rs)
 
     out = []
     for r in rs:
@@ -223,7 +225,8 @@ def list_trips(scope: str = "today"):
         if row["status"] == "draft" and scope != "all":
             continue
         out.append({**_out(row), "paymentMethod": _payment_method(row["id"], row["captured_at"], by_card),
-                    "passengers": passengers.get(row["id"]), "driver": driver if driver["name"] else None})
+                    "passengers": passengers.get(row["id"]), "driver": driver if driver["name"] else None,
+                    "addedByHand": row["id"] in by_hand})
     return out
 
 
@@ -237,6 +240,16 @@ def _passengers(trip_ids: Any) -> dict[int, int]:
         rows = c.execute(select(E.c.trip_id, E.c.detail).where(E.c.trip_id.in_(ids), E.c.event == T.PASSENGERS)
                          .order_by(E.c.at, E.c.id)).all()
     return {trip_id: int(detail) for trip_id, detail in rows}
+
+
+def _added_by_hand(trip_ids: Any) -> set[int]:
+    """Which of these trips were added on the board or by the Hub's tools, not booked in the chat."""
+    ids = list(trip_ids)
+    if not ids:
+        return set()
+    E = hub_db.trip_events
+    with hub_db.begin() as c:
+        return set(c.execute(select(E.c.trip_id).where(E.c.trip_id.in_(ids), E.c.event == ADDED_BY_HAND)).scalars())
 
 
 def _card_paid(trip_ids: Any) -> set[int]:
@@ -269,7 +282,8 @@ def get_trip(trip_id: int):
     events = T.events_for(trip.id)
     by_card = {trip.id} if any(e.event == T.CARD_PAID_EVENT for e in events) else set()
     return {**_out(trip), "paymentMethod": _payment_method(trip.id, trip.captured_at, by_card),
-            "passengers": T.passenger_count(trip), "events": [_event_out(e) for e in events]}
+            "passengers": T.passenger_count(trip), "events": [_event_out(e) for e in events],
+            "addedByHand": any(e.event == ADDED_BY_HAND for e in events)}
 
 
 @router.patch("/trips/{trip_id}")
@@ -281,6 +295,9 @@ def act_on_trip(trip_id: int, body: dict[str, Any] = Body(...)):
         raise HTTPException(400, f"Unknown action. One of: {', '.join(TRIP_ACTIONS)}")
     trip = _trip_or_404(trip_id)
 
+    if action == "edit":
+        return _edit_trip_by_hand(trip, body.get("changes") or {}, bool(body.get("dryRun")))
+
     if action == "allocate":
         driver_id = _number(body.get("driverId"))
         driver = T.get_driver(int(driver_id)) if driver_id.is_integer() else None
@@ -288,6 +305,11 @@ def act_on_trip(trip_id: int, body: dict[str, Any] = Body(...)):
             raise HTTPException(400, "Driver not found")
         # Same transition as Anneli's pick on WhatsApp: guest confirmed, driver briefed.
         T.allocate_driver(trip.id, driver.id, "board", reassign=bool(trip.driver_id))
+    elif action == "cancel" and _quiet_to_cancel(trip):
+        # Added by hand and never confirmed: the guest has heard nothing from the bot, so a
+        # WhatsApp "your trip has been cancelled" would only confuse them. Taken off quietly.
+        if T.claim_status(trip.id, ("requested",), "cancelled", cancelled_at=now()):
+            T.record(trip.id, "ops", "cancelled", body.get("reason") or "removed from the board before a driver was allocated")
     elif action == "cancel":
         T.cancel_trip(trip.id, "ops", body.get("reason") or "cancelled from the board")
     elif action == "complete":
@@ -298,6 +320,163 @@ def act_on_trip(trip_id: int, body: dict[str, Any] = Body(...)):
         T.record(trip.id, "ops", "no_show", body.get("reason") or "marked from the board")
 
     return _out(T.get_trip(trip.id))
+
+
+# ── trips added by hand ──────────────────────────────────────────────────────
+# Transfers arranged outside the chat: an airport run booked by email, a guest who phoned.
+# The trip is written as a waiting request and nobody is told. With no "sent_to_ops"
+# event the scheduler never chases Anneli or the guest about it (scheduler._run), so it
+# sits on the board as "Waiting on you" until she allocates a driver there - which then
+# confirms to the guest and briefs the driver exactly as for a WhatsApp booking.
+
+ADDED_BY_HAND = "added_by_hand"
+EDITED_BY_HAND = "edited_by_hand"
+SAST = timezone(timedelta(hours=2))
+
+
+def _when(value: Any) -> datetime:
+    """An ISO date and time; without an offset it is South African time."""
+    raw = _text(value)
+    if not raw:
+        raise ValueError("scheduledAt is required")
+    try:
+        at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("scheduledAt must be an ISO date and time, e.g. 2027-01-11T16:50 (South African time)") from None
+    return (at if at.tzinfo else at.replace(tzinfo=SAST)).astimezone(timezone.utc)
+
+
+def _place_by_hand(body: dict[str, Any]) -> dict[str, Any]:
+    """The far end of the trip: a preset ('airport', 'perrys', 'lowveld') or a place found
+    by name the way the chat finds one (saved destinations first)."""
+    preset = _text(body.get("preset")).lower()
+    if preset:
+        place = preset_place(preset)
+        if not place:
+            raise ValueError(f"preset must be one of: {', '.join(PRESETS)}")
+        return place
+    name = _text(body.get("placeName"))
+    if not name:
+        raise ValueError("Give the place: preset (e.g. airport) or placeName")
+    place = resolve_place(name)
+    if not place:
+        raise ValueError(f"Could not find '{name}'. Use a preset, or add it under Transfers > Settings first")
+    return place
+
+
+def _trip_values(body: dict[str, Any], current: Optional[hub_db.Row] = None) -> tuple[dict[str, Any], list[str]]:
+    """The columns for a trip added by hand, from camelCase fields. With `current`, only
+    the fields sent change. Returns the values and every problem found."""
+    problems: list[str] = []
+    values: dict[str, Any] = {}
+    sent = lambda key: current is None or key in body  # noqa: E731
+
+    if sent("direction"):
+        direction = _text(body.get("direction"))
+        if direction in ("pickup", "drop"):
+            values["direction"] = direction
+        else:
+            problems.append("direction must be pickup (collect the guest at the place, bring them to the farm) "
+                            "or drop (take the guest from the farm to the place)")
+    if sent("guestName"):
+        name = _text(body.get("guestName"))[:60]
+        if name:
+            values["guest_name"] = name
+        else:
+            problems.append("guestName is required")
+    if sent("guestPhone"):
+        phone = normalise_phone(body.get("guestPhone"))
+        if phone:
+            values["guest_phone"] = phone
+        else:
+            problems.append("guestPhone must be a phone number, e.g. +27721184460 or 072 118 4460: the driver calls it, "
+                            "and the guest is messaged on it once a driver is allocated")
+    if "roomLabel" in body:
+        values["room_label"] = _text(body.get("roomLabel"))[:60] or None
+    if sent("scheduledAt"):
+        try:
+            at = _when(body.get("scheduledAt"))
+            if at <= now():
+                problems.append("scheduledAt is in the past")
+            else:
+                values["scheduled_at"] = db_time(at)
+        except ValueError as err:
+            problems.append(str(err))
+
+    place = None
+    if current is None or "preset" in body or "placeName" in body:
+        try:
+            place = _place_by_hand(body)
+            values.update(place_name=place["name"], place_lat=place["lat"], place_lng=place["lng"],
+                          distance_km=place["distanceKm"], duration_min=place["durationMin"])
+        except ValueError as err:
+            problems.append(str(err))
+
+    if body.get("fare") is not None:
+        fare = _number(body.get("fare"))
+        if math.isnan(fare) or fare < 0:
+            problems.append("fare must be an amount in rand, 0 or more")
+        else:
+            values["fare"] = fare
+    elif place is not None:
+        # The chat's tariff: every km the car drives, farm to place and back, which is the
+        # same either way round, or the place's fixed fare.
+        values["fare"] = fare_for(round_trip_km(place, None), load_settings(), place.get("fixedFare"))
+    return values, problems
+
+
+@router.post("/trips")
+def add_trip_by_hand(body: dict[str, Any] = Body(...)):
+    """A trip arranged outside the chat. Body: direction, guestName, guestPhone,
+    scheduledAt, preset or placeName, and optionally roomLabel, fare (default: the chat's
+    tariff), note and dryRun. Sends no message."""
+    values, problems = _trip_values(body)
+    if problems:
+        raise HTTPException(400, "; ".join(problems))
+    note = _text(body.get("note"))[:500] or None
+    if body.get("dryRun"):
+        return {"dryRun": True, "trip": _out({"ref": None, "status": "requested", **values}), "note": note}
+
+    stamp = db_time(now())
+    with hub_db.begin() as c:
+        trip_id = c.execute(hub_db.trips.insert().values(
+            ref=f"pending-{uuid.uuid4()}", status="requested", created_at=stamp, updated_at=stamp, **values,
+        ).returning(hub_db.trips.c.id)).scalar_one()
+        # Same KN- reference as a chat booking, which needs the id (conversation.create_trip).
+        c.execute(hub_db.trips.update().where(hub_db.trips.c.id == trip_id).values(ref=f"KN-{1000 + trip_id}"))
+    T.record(trip_id, "ops", ADDED_BY_HAND, note or "added from the Hub")
+    return {"dryRun": False, "trip": _out(T.get_trip(trip_id)), "note": note}
+
+
+def _quiet_to_cancel(trip: hub_db.Row) -> bool:
+    """A trip added from the Hub that still waits for a driver: nobody has been told of it."""
+    return (trip.status == "requested" and not trip.driver_id
+            and any(e.event == ADDED_BY_HAND for e in T.events_for(trip.id)))
+
+
+def _edit_trip_by_hand(trip: hub_db.Row, changes: dict[str, Any], dry_run: bool) -> dict[str, Any]:
+    """Corrections to a trip added by hand, while it still waits for a driver. A chat
+    booking is not edited here: the guest was quoted in the chat, and nobody would be told."""
+    if not any(e.event == ADDED_BY_HAND for e in T.events_for(trip.id)):
+        raise HTTPException(400, f"{trip.ref} was booked in the WhatsApp chat; only trips added by hand can be edited")
+    if trip.status != "requested" or trip.driver_id:
+        raise HTTPException(400, f"{trip.ref} already has a driver or has moved on ({trip.status}); cancel it and add it again instead")
+    if not isinstance(changes, dict) or not changes:
+        raise HTTPException(400, "Nothing to change")
+    values, problems = _trip_values(changes, trip)
+    if problems:
+        raise HTTPException(400, "; ".join(problems))
+    note = _text(changes.get("note"))[:500] or None
+    after = {**vars(trip), **values}
+    if dry_run:
+        return {"dryRun": True, "trip": _out(after), "note": note}
+
+    with hub_db.begin() as c:
+        c.execute(hub_db.trips.update().where(hub_db.trips.c.id == trip.id, hub_db.trips.c.status == "requested")
+                  .values(**values, updated_at=db_time(now())))
+    changed = ", ".join(sorted(_camel(k) for k in values)) or "nothing"
+    T.record(trip.id, "ops", EDITED_BY_HAND, f"{changed}{f' - {note}' if note else ''}")
+    return {"dryRun": False, "trip": _out(T.get_trip(trip.id)), "note": note}
 
 
 # ── day trip requests ────────────────────────────────────────────────────────
