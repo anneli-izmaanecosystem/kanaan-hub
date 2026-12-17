@@ -334,15 +334,15 @@ EDITED_BY_HAND = "edited_by_hand"
 SAST = timezone(timedelta(hours=2))
 
 
-def _when(value: Any) -> datetime:
+def _when(value: Any, field: str = "scheduledAt") -> datetime:
     """An ISO date and time; without an offset it is South African time."""
     raw = _text(value)
     if not raw:
-        raise ValueError("scheduledAt is required")
+        raise ValueError(f"{field} is required")
     try:
         at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
-        raise ValueError("scheduledAt must be an ISO date and time, e.g. 2027-01-11T16:50 (South African time)") from None
+        raise ValueError(f"{field} must be an ISO date and time, e.g. 2027-01-11T16:50 (South African time)") from None
     return (at if at.tzinfo else at.replace(tzinfo=SAST)).astimezone(timezone.utc)
 
 
@@ -425,15 +425,45 @@ def _trip_values(body: dict[str, Any], current: Optional[hub_db.Row] = None) -> 
     return values, problems
 
 
+# Details the owner keeps for herself: they message nobody and the guest was quoted none
+# of them, so unlike the rest of a trip they can be changed on any trip, chat bookings and
+# trips that already have a driver included.
+DETAIL_FIELDS = ("flightNumber", "flightArrivesAt", "notes")
+
+
+def _detail_values(body: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The detail columns among the camelCase fields sent. Blank clears one."""
+    values: dict[str, Any] = {}
+    problems: list[str] = []
+    if "flightNumber" in body:
+        values["flight_number"] = re.sub(r"\s+", " ", _text(body.get("flightNumber"))).upper()[:12] or None
+    if "flightArrivesAt" in body:
+        if not _text(body.get("flightArrivesAt")):
+            values["flight_arrives_at"] = None
+        else:
+            try:
+                values["flight_arrives_at"] = db_time(_when(body.get("flightArrivesAt"), "flightArrivesAt"))
+            except ValueError as err:
+                problems.append(str(err))
+    if "notes" in body:
+        values["notes"] = _text(body.get("notes"))[:1000] or None
+    return values, problems
+
+
 @router.post("/trips")
 def add_trip_by_hand(body: dict[str, Any] = Body(...)):
     """A trip arranged outside the chat. Body: direction, guestName, guestPhone,
     scheduledAt, preset or placeName, and optionally roomLabel, fare (default: the chat's
-    tariff), note and dryRun. Sends no message."""
+    tariff), flightNumber, flightArrivesAt, notes, note (for the history) and dryRun.
+    Sends no message."""
     values, problems = _trip_values(body)
+    note = _text(body.get("note"))[:500] or None
+    # A caller that only knows `note` (older Claude tools) still gets it on the trip.
+    details, detail_problems = _detail_values(body if "notes" in body or not note else {**body, "notes": note})
+    problems += detail_problems
     if problems:
         raise HTTPException(400, "; ".join(problems))
-    note = _text(body.get("note"))[:500] or None
+    values.update(details)
     if body.get("dryRun"):
         return {"dryRun": True, "trip": _out({"ref": None, "status": "requested", **values}), "note": note}
 
@@ -455,25 +485,42 @@ def _quiet_to_cancel(trip: hub_db.Row) -> bool:
 
 
 def _edit_trip_by_hand(trip: hub_db.Row, changes: dict[str, Any], dry_run: bool) -> dict[str, Any]:
-    """Corrections to a trip added by hand, while it still waits for a driver. A chat
-    booking is not edited here: the guest was quoted in the chat, and nobody would be told."""
-    if not any(e.event == ADDED_BY_HAND for e in T.events_for(trip.id)):
-        raise HTTPException(400, f"{trip.ref} was booked in the WhatsApp chat; only trips added by hand can be edited")
-    if trip.status != "requested" or trip.driver_id:
-        raise HTTPException(400, f"{trip.ref} already has a driver or has moved on ({trip.status}); cancel it and add it again instead")
+    """Changes from the board. Flight details and notes (DETAIL_FIELDS) change on any trip.
+    The rest - where, when, who, the fare - only on a trip added by hand that still waits
+    for a driver: a chat booking's guest was quoted in the chat, and a driver has been
+    briefed, and nobody would be told of the change."""
     if not isinstance(changes, dict) or not changes:
         raise HTTPException(400, "Nothing to change")
-    values, problems = _trip_values(changes, trip)
+    trip_fields = sorted(k for k in changes if k not in DETAIL_FIELDS and k != "note")
+    if trip_fields:
+        details_only = f"only the flight number, landing time and notes can change ({', '.join(trip_fields)} sent)"
+        if not any(e.event == ADDED_BY_HAND for e in T.events_for(trip.id)):
+            raise HTTPException(400, f"{trip.ref} was booked in the WhatsApp chat: {details_only}")
+        if trip.status != "requested" or trip.driver_id:
+            raise HTTPException(400, f"{trip.ref} already has a driver or has moved on ({trip.status}): {details_only}. "
+                                     "To change the rest, cancel it and add it again")
+        values, problems = _trip_values(changes, trip)
+    else:
+        values, problems = {}, []
+    details, detail_problems = _detail_values(changes)
+    problems += detail_problems
     if problems:
         raise HTTPException(400, "; ".join(problems))
+    values.update(details)
+    if not values:
+        raise HTTPException(400, "Nothing to change")
     note = _text(changes.get("note"))[:500] or None
     after = {**vars(trip), **values}
     if dry_run:
         return {"dryRun": True, "trip": _out(after), "note": note}
 
+    stmt = hub_db.trips.update().where(hub_db.trips.c.id == trip.id)
+    if trip_fields:
+        # Not if a driver was allocated meanwhile: the trip fields are only free until then.
+        stmt = stmt.where(hub_db.trips.c.status == "requested", hub_db.trips.c.driver_id.is_(None))
     with hub_db.begin() as c:
-        c.execute(hub_db.trips.update().where(hub_db.trips.c.id == trip.id, hub_db.trips.c.status == "requested")
-                  .values(**values, updated_at=db_time(now())))
+        if c.execute(stmt.values(**values, updated_at=db_time(now()))).rowcount == 0:
+            raise HTTPException(409, f"{trip.ref} changed meanwhile (a driver was allocated?): reload the board and try again")
     changed = ", ".join(sorted(_camel(k) for k in values)) or "nothing"
     T.record(trip.id, "ops", EDITED_BY_HAND, f"{changed}{f' - {note}' if note else ''}")
     return {"dryRun": False, "trip": _out(T.get_trip(trip.id)), "note": note}

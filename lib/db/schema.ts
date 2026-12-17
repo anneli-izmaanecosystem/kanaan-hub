@@ -618,6 +618,13 @@ export const trips = pgTable('trips', {
   pickupLng:  numeric('pickup_lng', { precision: 10, scale: 7 }),
 
   scheduledAt: timestamp('scheduled_at'),  // when the guest wants to leave
+
+  // For collecting a guest off a flight, and anything else the owner wants on the trip.
+  // Kept apart from scheduledAt: the pickup can be a little after landing. Editable on any
+  // trip, chat bookings and trips with a driver included, as they message nobody.
+  flightNumber:    text('flight_number'),
+  flightArrivesAt: timestamp('flight_arrives_at'),
+  notes:           text('notes'),
   fare:        numeric('fare', { precision: 10, scale: 2 }),
   driverId:    integer('driver_id').references(() => drivers.id),
 

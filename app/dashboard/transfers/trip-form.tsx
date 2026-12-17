@@ -5,9 +5,13 @@ import { X } from 'lucide-react'
 import { PhoneInput } from '@/components/phone-input'
 
 // Adding a transfer that did not come through the WhatsApp chat (a guest who phoned or
-// emailed), and correcting one while it still waits for a driver. Saving messages nobody:
-// the trip waits on the board as "Waiting on you", and allocating a driver there is what
-// tells the guest and the driver, exactly as for a chat booking.
+// emailed), and changing one. Saving messages nobody: a new trip waits on the board as
+// "Waiting on you", and allocating a driver there is what tells the guest and the driver,
+// exactly as for a chat booking.
+//
+// The flight number, landing time and notes are the owner's own and change on any trip.
+// Where, when, who and the fare change only on a trip added here that still waits for a
+// driver: otherwise the guest was quoted them, or a driver briefed, and nobody would be told.
 
 const SAST = 'Africa/Johannesburg'
 
@@ -19,9 +23,16 @@ const PRESETS = [
 ] as const
 
 export type EditableTrip = {
-  id: number; ref: string; direction: string
+  id: number; ref: string; direction: string; status?: string
   guestName: string | null; guestPhone: string; roomLabel: string | null
   placeName: string | null; scheduledAt: string | null; fare: string | null
+  addedByHand?: boolean; driver?: unknown
+  flightNumber?: string | null; flightArrivesAt?: string | null; notes?: string | null
+}
+
+/** Added on the board and confirmed to nobody yet: everything about it can still change. */
+export function fullyEditable(t: EditableTrip) {
+  return !!t.addedByHand && t.status === 'requested' && !t.driver
 }
 
 type Form = {
@@ -34,23 +45,50 @@ type Form = {
   guestPhone: string
   roomLabel: string
   fare: string         // blank: the chat's tariff
-  note: string
+  flightNumber: string
+  landDate: string     // blank: the pickup date
+  landTime: string
+  notes: string
+}
+
+/** An ISO time as the date and time inputs want it, in farm time. */
+function sast(iso: string | null | undefined) {
+  if (!iso) return { date: '', time: '' }
+  const at = new Date(iso)
+  return {
+    date: at.toLocaleDateString('en-CA', { timeZone: SAST }),
+    time: at.toLocaleTimeString('en-GB', { timeZone: SAST, hour: '2-digit', minute: '2-digit', hour12: false }),
+  }
 }
 
 function fromTrip(t: EditableTrip | null): Form {
   const preset = PRESETS.find(p => p.name === t?.placeName)
-  const at = t?.scheduledAt ? new Date(t.scheduledAt) : null
+  const at = sast(t?.scheduledAt)
+  const lands = sast(t?.flightArrivesAt)
   return {
     direction: t?.direction === 'drop' ? 'drop' : 'pickup',
     place: t ? (preset?.key ?? 'other') : 'airport',
     placeName: t && !preset ? (t.placeName ?? '') : '',
-    date: at ? at.toLocaleDateString('en-CA', { timeZone: SAST }) : '',
-    time: at ? at.toLocaleTimeString('en-GB', { timeZone: SAST, hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+    date: at.date,
+    time: at.time,
     guestName: t?.guestName ?? '',
     guestPhone: t?.guestPhone ?? '',
     roomLabel: t?.roomLabel ?? '',
     fare: t?.fare != null ? String(Number(t.fare)) : '',
-    note: '',
+    flightNumber: t?.flightNumber ?? '',
+    landDate: lands.date && lands.date !== at.date ? lands.date : '',
+    landTime: lands.time,
+    notes: t?.notes ?? '',
+  }
+}
+
+/** The details that change on any trip. Blank clears one. A time with no offset is SAST. */
+function detailsBody(f: Form, pickupDate: string) {
+  const landDate = f.landDate || pickupDate
+  return {
+    flightNumber: f.flightNumber.trim(),
+    flightArrivesAt: f.landTime && landDate ? `${landDate}T${f.landTime}` : '',
+    notes: f.notes.trim(),
   }
 }
 
@@ -64,27 +102,35 @@ function toBody(f: Form, withFare: boolean) {
     guestPhone: f.guestPhone,
     roomLabel: f.roomLabel.trim() || null,
     ...(withFare && f.fare.trim() !== '' ? { fare: Number(f.fare) } : {}),
-    ...(f.note.trim() ? { note: f.note.trim() } : {}),
+    ...detailsBody(f, f.date),
   }
 }
 
 // Adding and editing trips lives in the WhatsApp service, which is deployed apart from the
-// Hub: until it is redeployed it answers 404 (add) or "Unknown action" (edit).
+// Hub: until it is redeployed it answers 404 (add) or "Unknown action" (edit), and a
+// service from before flight details refuses every edit but a quiet trip's, in older words.
+const OLD_SERVICE = [/^Unknown action/, /only trips added by hand can be edited/, /cancel it and add it again instead$/]
 async function problem(res: Response, fallback: string) {
   const error: string = (await res.json().catch(() => ({}))).error ?? ''
-  if (res.status === 404 || error.startsWith('Unknown action'))
+  if (res.status === 404 || OLD_SERVICE.some(re => re.test(error)))
     return 'The WhatsApp service needs redeploying before trips can be added or edited here (whatsapp-backend/deploy/k8s/DEPLOY.md).'
   return error || fallback
 }
 
 export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Form>(() => fromTrip(trip))
+  // Only the flight details and notes, for a chat booking or a trip with a driver.
+  const detailsOnly = !!trip && !fullyEditable(trip)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [fareNote, setFareNote] = useState('')
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm(f => ({ ...f, [k]: v }))
 
   async function send(dryRun: boolean, withFare: boolean) {
+    if (trip && detailsOnly) {
+      return fetch(`/api/trips/${trip.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'edit', changes: detailsBody(form, sast(trip.scheduledAt).date), dryRun }) })
+    }
     const body = toBody(form, withFare)
     return trip
       ? fetch(`/api/trips/${trip.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'edit', changes: body, dryRun }) })
@@ -120,10 +166,24 @@ export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="max-h-full w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-8 shadow-xl">
         <div className="mb-6 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{trip ? `Edit ${trip.ref}` : 'Add a trip'}</h2>
+          <h2 className="text-lg font-semibold">{!trip ? 'Add a trip' : detailsOnly ? `${trip.ref}: flight & notes` : `Edit ${trip.ref}`}</h2>
           <button onClick={onClose} aria-label="Close"><X size={20} /></button>
         </div>
         <form onSubmit={save} className="space-y-4">
+          {detailsOnly && trip && (
+            <div className="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600">
+              <p className="font-medium text-gray-800">
+                {trip.guestName ?? 'Guest'} · {trip.direction === 'pickup' ? 'from' : 'to'} {trip.placeName ?? 'place not set'}
+              </p>
+              <p>{sast(trip.scheduledAt).date} {sast(trip.scheduledAt).time}</p>
+              <p className="mt-1 text-gray-500">
+                {trip.addedByHand
+                  ? 'A driver has this trip, so only the flight details and notes change here. To change the rest, cancel it and add it again.'
+                  : 'Booked in the WhatsApp chat, so only the flight details and notes change here: the guest was quoted the rest.'}
+              </p>
+            </div>
+          )}
+          {!detailsOnly && <>
           <div>
             <label className={lbl}>Trip *</label>
             <select className={inp} value={form.direction} onChange={e => set('direction', e.target.value as Form['direction'])}>
@@ -183,9 +243,33 @@ export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null
           </div>
           {fareNote && <p className="-mt-2 text-[11px] text-gray-500">{fareNote}</p>}
           {!form.fare && <p className="-mt-2 text-[11px] text-gray-400">Left blank, the fare comes from Rates &amp; rules, as for a WhatsApp booking.</p>}
+          </>}
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className={lbl}>Flight number</label>
+              <input className={`${inp} uppercase`} placeholder="e.g. FA 123" maxLength={12}
+                value={form.flightNumber} onChange={e => set('flightNumber', e.target.value)} />
+            </div>
+            <div>
+              <label className={lbl}>{form.direction === 'pickup' ? 'Lands at' : 'Flight time'}</label>
+              <input type="time" className={inp} value={form.landTime}
+                onChange={e => {
+                  const v = e.target.value
+                  // A new airport pickup is usually collected as the flight lands.
+                  setForm(f => ({ ...f, landTime: v, ...(!trip && f.direction === 'pickup' && !f.time ? { time: v } : {}) }))
+                }} />
+            </div>
+            <div>
+              <label className={lbl}>On (if not the trip date)</label>
+              <input type="date" className={inp} value={form.landDate} onChange={e => set('landDate', e.target.value)} />
+            </div>
+          </div>
           <div>
-            <label className={lbl}>Note</label>
-            <input className={inp} placeholder="e.g. Flight FA 123, booked by email" value={form.note} onChange={e => set('note', e.target.value)} />
+            <label className={lbl}>Notes</label>
+            <textarea className={inp} rows={3} maxLength={1000}
+              placeholder="e.g. 2 adults, 3 bags. Booked by email. Call on landing."
+              value={form.notes} onChange={e => set('notes', e.target.value)} />
+            <p className="mt-1 text-[11px] text-gray-400">Shown on the board for you. Nobody is sent these.</p>
           </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
           <div className="flex gap-3 pt-2">
@@ -196,7 +280,7 @@ export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null
               {saving ? 'Saving…' : trip ? 'Save changes' : 'Add trip'}
             </button>
           </div>
-          <p className="text-[11px] text-gray-400">Saving sends no message. Allocate a driver on the board when you are ready to confirm it.</p>
+          <p className="text-[11px] text-gray-400">{detailsOnly ? 'Saving sends no message.' : 'Saving sends no message. Allocate a driver on the board when you are ready to confirm it.'}</p>
         </form>
       </div>
     </div>
