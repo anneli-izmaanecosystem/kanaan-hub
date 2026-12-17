@@ -863,3 +863,57 @@ export const qboConnections = pgTable('qbo_connections', {
   connectedAt:      timestamp('connected_at').notNull().defaultNow(),
   updatedAt:        timestamp('updated_at').notNull().defaultNow(),
 })
+
+// ── Compliance calendar (SARS, CIPC and payroll deadlines per entity) ─────────
+// A to-do list of filing deadlines, not a filing tool: nothing here talks to SARS or CIPC.
+// The entity is free text (the six companies and the trust are listed in lib/compliance.ts)
+// because these are legal entities, not the payroll entities in the `entities` table.
+export const complianceStatusEnum = pgEnum('compliance_status', ['open', 'submitted', 'paid'])
+export const complianceRecurrenceEnum = pgEnum('compliance_recurrence', ['none', 'monthly', 'bimonthly', 'yearly'])
+
+export const complianceItems = pgTable('compliance_items', {
+  id:         serial('id').primaryKey(),
+  entity:     text('entity').notNull(),
+  obligation: text('obligation').notNull(),
+  period:     text('period'),            // e.g. 'Dec 2026', 'Year ended Feb 2026'
+  dueDate:    date('due_date'),          // blank when not confirmed yet, never guessed
+  status:     complianceStatusEnum('status').notNull().default('open'),
+  handledBy:  text('handled_by'),
+  notes:      text('notes'),
+  recurrence: complianceRecurrenceEnum('recurrence').notNull().default('none'),
+  // When false, the next item is made with a blank due date: SARS announces the date each
+  // year (e.g. the trust ITR12T deadline), so copying this one forward would be a guess.
+  nextDateKnown: boolean('next_date_known').notNull().default(true),
+  // The day of the month a repeat falls due (31 = last day). The date itself can sit a few
+  // days earlier when it was moved off a weekend or public holiday, so repeats work from this.
+  dueDay:      integer('due_day'),
+  nextItemId:  integer('next_item_id'),  // the repeat made when this one was ticked off
+  completedOn: date('completed_on'),
+  createdAt:   timestamp('created_at').notNull().defaultNow(),
+  updatedAt:   timestamp('updated_at').notNull().defaultNow(),
+})
+
+// ── Extra charges on bookings ─────────────────────────────────────────────────
+// What a guest owes beyond the room: food and drinks, and day trips and transfers booked
+// through Kanaan. The room's own total_amount, deposit_paid and balance_due are untouched.
+// For a day trip or transfer only sto_received (the commission Kanaan keeps) is Kanaan's
+// revenue; the rest of the amount is owed to the vendor. lib/booking-extras.ts has the sums.
+export const bookingExtraTypeEnum = pgEnum('booking_extra_type', ['food_drinks', 'day_trip', 'transfer'])
+
+export const bookingExtras = pgTable('booking_extras', {
+  id:          serial('id').primaryKey(),
+  bookingId:   integer('booking_id').notNull().references(() => bookings.id, { onDelete: 'cascade' }),
+  type:        bookingExtraTypeEnum('type').notNull(),
+  description: text('description').notNull(),   // e.g. 'Breakfast', 'Kruger day trip'
+  chargeDate:  date('charge_date').notNull(),
+  amount:      numeric('amount', { precision: 10, scale: 2 }).notNull(), // what the guest pays
+  // Day trips and transfers only:
+  vendorName:          text('vendor_name'),
+  vendorVatRegistered: boolean('vendor_vat_registered'),
+  stoReceived:         numeric('sto_received', { precision: 10, scale: 2 }),
+  // What the guest has paid towards this charge:
+  paidAmount: numeric('paid_amount', { precision: 10, scale: 2 }).notNull().default('0'),
+  paidOn:     date('paid_on'),
+  paidMethod: text('paid_method'),
+  createdAt:  timestamp('created_at').notNull().defaultNow(),
+})

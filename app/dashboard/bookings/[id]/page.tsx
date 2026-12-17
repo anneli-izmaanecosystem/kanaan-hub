@@ -8,6 +8,8 @@ import { minOccupancy } from '@/lib/pricing'
 import { todaySA } from '@/lib/date-sa'
 import { statusForPayments } from '@/lib/booking-payments'
 import { BookingPaymentsEditor, draftsToPayload, paidTotal, type PaymentDraft } from '@/components/booking-payments-editor'
+import { BookingExtrasEditor, extraToDraft, extrasToPayload, type ExtraDraft } from '@/components/booking-extras-editor'
+import { cleanExtras } from '@/lib/booking-extras'
 
 type Room = {
   id: number; name: string; type: string; ratePp: string; rateSolo: string | null
@@ -44,6 +46,10 @@ export default function BookingDetailPage() {
   const [error, setError]       = useState('')
   const [loaded, setLoaded]     = useState(false)
   const [payments, setPayments] = useState<PaymentDraft[]>([])
+  // Extras load separately; until they have (or if the table isn't there yet) the page
+  // leaves them alone rather than saving an empty list over them.
+  const [extras, setExtras]     = useState<ExtraDraft[]>([])
+  const [extrasReady, setExtrasReady] = useState(false)
 
   const [form, setForm] = useState({
     roomIds: [] as string[], guestName: '', contact: '', idNumber: '',
@@ -57,7 +63,9 @@ export default function BookingDetailPage() {
     Promise.all([
       fetch(`/api/bookings/${id}`).then(r => r.json()),
       fetch('/api/rooms').then(r => r.json()),
-    ]).then(([b, r]) => {
+      fetch(`/api/bookings/${id}/extras`).then(r => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([b, r, x]) => {
+      if (x && Array.isArray(x.extras)) { setExtras(x.extras.map(extraToDraft)); setExtrasReady(true) }
       setRooms(Array.isArray(r) ? r : [])
       if (b?.id) {
         setForm({
@@ -116,6 +124,11 @@ export default function BookingDetailPage() {
     if (!form.guestName.trim()) { setError('Guest name is required'); return }
     if (!form.checkIn)          { setError('Check-in date is required'); return }
     if (form.roomIds.length === 0) { setError('At least one room is required'); return }
+    const extrasPayload = extrasToPayload(extras)
+    if (extrasReady) {
+      const { errors } = cleanExtras(extrasPayload)
+      if (errors.length) { setError(errors.join(' ')); return }
+    }
     setSaving(true); setError('')
     try {
       const res = await fetch(`/api/bookings/${id}`, {
@@ -135,6 +148,16 @@ export default function BookingDetailPage() {
         }),
       })
       if (!res.ok) { const d = await res.json(); setError(d.error ?? 'Failed to save'); setSaving(false); return }
+      if (extrasReady) {
+        const xr = await fetch(`/api/bookings/${id}/extras`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ extras: extrasPayload }),
+        })
+        if (!xr.ok) {
+          const d = await xr.json().catch(() => null)
+          setError(`The booking was saved, but the extra charges were not: ${d?.error ?? 'failed to save'}`)
+          setSaving(false); return
+        }
+      }
       router.back() // returns to the bookings list at whatever view/window it was showing
     } catch { setError('Network error'); setSaving(false) }
   }
@@ -343,9 +366,19 @@ export default function BookingDetailPage() {
             'rounded-lg px-4 py-3 text-sm font-medium flex items-center justify-between',
             balanceDue > 0 ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'
           )}>
-            <span>Balance Due</span>
+            <span>Balance Due{extrasReady && extras.length > 0 ? ' (room)' : ''}</span>
             <span>R {balanceDue.toFixed(2)}</span>
           </div>
+        )}
+
+        {/* Extra charges: food and drinks, day trips, transfers, and the guest's total */}
+        {extrasReady && (
+          <BookingExtrasEditor
+            extras={extras}
+            onChange={setExtras}
+            room={{ totalAmount: parseFloat(form.totalAmount) || 0, paid: paidTotal(payments) }}
+            today={todaySA()}
+          />
         )}
 
         {/* Notes */}
