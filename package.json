@@ -25,6 +25,7 @@
     "@upstash/redis": "^1.38.0",
     "adm-zip": "^0.5.17",
     "clsx": "^2.1.1",
+    "docx": "^9.17.0",
     "drizzle-orm": "^0.45.2",
     "lucide-react": "^1.14.0",
     "next": "16.2.6",
