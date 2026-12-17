@@ -68,6 +68,15 @@ function toBody(f: Form, withFare: boolean) {
   }
 }
 
+// Adding and editing trips lives in the WhatsApp service, which is deployed apart from the
+// Hub: until it is redeployed it answers 404 (add) or "Unknown action" (edit).
+async function problem(res: Response, fallback: string) {
+  const error: string = (await res.json().catch(() => ({}))).error ?? ''
+  if (res.status === 404 || error.startsWith('Unknown action'))
+    return 'The WhatsApp service needs redeploying before trips can be added or edited here (whatsapp-backend/deploy/k8s/DEPLOY.md).'
+  return error || fallback
+}
+
 export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<Form>(() => fromTrip(trip))
   const [saving, setSaving] = useState(false)
@@ -86,9 +95,9 @@ export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null
   async function workOutFare() {
     setError(''); setFareNote(''); setSaving(true)
     const res = await send(true, false)
-    const json = await res.json().catch(() => ({}))
     setSaving(false)
-    if (!res.ok) { setError(json.error ?? 'Could not work out the fare'); return }
+    if (!res.ok) { setError(await problem(res, 'Could not work out the fare')); return }
+    const json = await res.json().catch(() => ({}))
     const t = json.trip ?? {}
     set('fare', t.fare != null ? String(Math.round(Number(t.fare))) : '')
     setFareNote(t.distanceKm != null ? `${Number(t.distanceKm)} km from the farm, priced on the drive there and back.` : '')
@@ -99,7 +108,7 @@ export function TripForm({ trip, onClose, onSaved }: { trip: EditableTrip | null
     setError(''); setSaving(true)
     const res = await send(false, true)
     setSaving(false)
-    if (!res.ok) { setError((await res.json().catch(() => ({}))).error ?? 'Could not save'); return }
+    if (!res.ok) { setError(await problem(res, 'Could not save')); return }
     onSaved()
   }
 
