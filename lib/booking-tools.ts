@@ -6,6 +6,8 @@ import { todaySA } from '@/lib/date-sa'
 import { checkBooking, isIsoDate, type BookingInput, type CleanBooking } from '@/lib/booking-rules'
 import { statusForPayments, summarisePayments, type BookingPayment } from '@/lib/booking-payments'
 import { paymentsFor, replacePayments } from '@/lib/booking-payments-db'
+import { bookingTotals, cleanExtras, owedToVendor, type BookingExtra } from '@/lib/booking-extras'
+import { extrasFor, replaceExtras } from '@/lib/booking-extras-db'
 
 // Booking tools for the MCP endpoint (lib/mcp.ts). They do what the booking form and
 // /api/bookings do, with the house rules in lib/booking-rules.ts checked first: a booking
@@ -37,8 +39,37 @@ async function roomIdsFor(bookingIds: number[]) {
 /** A payment in the tools' shape. */
 const paymentOut = (p: BookingPayment) => ({ amount: p.amount, paid_on: p.paidOn, method: p.method, note: p.note })
 
+/** An extra charge in the tools' shape. */
+const extraOut = (e: BookingExtra) => ({
+  type: e.type,
+  description: e.description,
+  charge_date: e.chargeDate,
+  amount: e.amount,
+  vendor_name: e.vendorName,
+  vendor_vat_registered: e.vendorVatRegistered,
+  sto_received: e.stoReceived,
+  owed_to_vendor: owedToVendor(e),
+  paid_amount: e.paidAmount,
+  paid_on: e.paidOn,
+  paid_method: e.paidMethod,
+})
+
+/** The booking's totals in the tools' shape: room, food and drinks, trips and transfers, and what the guest owes. */
+function totalsOut(b: BookingRow, extras: BookingExtra[]) {
+  const t = bookingTotals(b, extras)
+  return {
+    room: t.room,
+    food_and_drinks: t.foodAndDrinks,
+    trips_and_transfers: {
+      charged: t.tripsAndTransfers.charged, paid: t.tripsAndTransfers.paid, balance: t.tripsAndTransfers.balance,
+      sto_received: t.tripsAndTransfers.stoReceived, owed_to_vendors: t.tripsAndTransfers.owedToVendors,
+    },
+    balance_owed: t.balanceOwed,
+  }
+}
+
 /** A stored booking in the tools' shape, with the fields the Hub would flag as missing. */
-function present(b: BookingRow, roomsOf: { id: number; name: string }[], payments: BookingPayment[]) {
+function present(b: BookingRow, roomsOf: { id: number; name: string }[], payments: BookingPayment[], extras: BookingExtra[] = []) {
   return {
     id: b.id,
     rooms: roomsOf,
@@ -66,6 +97,8 @@ function present(b: BookingRow, roomsOf: { id: number; name: string }[], payment
     notes: b.notes,
     imported_from_calendar: !!b.externalId,
     missing: missingBookingFields(b).map(f => FIELD_LABELS[f]),
+    extras: extras.map(extraOut),
+    totals: totalsOut(b, extras),
   }
 }
 
@@ -192,7 +225,8 @@ export async function findBookings(a: { from?: string; to?: string; guest?: stri
     .orderBy(desc(bookings.checkIn)).limit(a.incomplete_only ? 1000 : limit)
   const roomMap = await roomIdsFor(rows.map(r => r.id))
   const payMap = await paymentsFor(rows.map(r => r.id))
-  let out = rows.map(r => present(r, roomMap.get(r.id) ?? [], payMap.get(r.id) ?? []))
+  const extraMap = await extrasFor(rows.map(r => r.id))
+  let out = rows.map(r => present(r, roomMap.get(r.id) ?? [], payMap.get(r.id) ?? [], extraMap.get(r.id) ?? []))
   if (a.incomplete_only) out = out.filter(b => b.status !== 'cancelled' && b.missing.length > 0).slice(0, limit)
   return { count: out.length, bookings: out }
 }
@@ -202,7 +236,8 @@ export async function getBooking(id: number) {
   if (!b) throw new BookingError(`There is no booking with id ${id}.`)
   const roomMap = await roomIdsFor([b.id])
   const payMap = await paymentsFor([b.id])
-  return present(b, roomMap.get(b.id) ?? [], payMap.get(b.id) ?? [])
+  const extraMap = await extrasFor([b.id])
+  return present(b, roomMap.get(b.id) ?? [], payMap.get(b.id) ?? [], extraMap.get(b.id) ?? [])
 }
 
 // ── Write ─────────────────────────────────────────────────────────────────────
@@ -232,15 +267,32 @@ export async function createBooking(input: BookingInput & { dry_run?: boolean })
   return { saved: true, warnings: check.warnings, booking: await getBooking(row.id) }
 }
 
-export async function updateBooking(input: { id: number; changes: BookingInput; dry_run?: boolean }) {
+export async function updateBooking(input: { id: number; changes: BookingInput & { extras?: unknown }; dry_run?: boolean }) {
   const [before] = await db.select().from(bookings).where(eq(bookings.id, input.id))
   if (!before) throw new BookingError(`There is no booking with id ${input.id}.`)
+
+  // Extras (food and drinks, day trips, transfers) are checked on their own and replace the
+  // booking's list. A change of extras alone leaves the room fields, and their checks, alone.
+  const { extras: rawExtras, ...bookingChanges } = (input.changes ?? {}) as BookingInput & { extras?: unknown }
+  let extras: BookingExtra[] | undefined
+  if (rawExtras !== undefined) {
+    const checked = cleanExtras(rawExtras)
+    if (checked.errors.length) refuse(checked.errors)
+    extras = checked.extras
+  }
+  if (extras && Object.keys(bookingChanges).length === 0) {
+    if (input.dry_run)
+      return { saved: false, checks_passed: true, warnings: [], extras: extras.map(extraOut), totals: totalsOut(before, extras) }
+    await replaceExtras(input.id, extras)
+    return { saved: true, warnings: [], booking: await getBooking(input.id) }
+  }
+
   const links = await db.select({ roomId: bookingRooms.roomId }).from(bookingRooms).where(eq(bookingRooms.bookingId, input.id))
   const oldRoomIds = links.length ? links.map(l => l.roomId) : [before.roomId]
 
   // The edited booking is checked as a whole, so an older booking with gaps has to have
   // them filled in by the same edit.
-  const changes: BookingInput = { ...(input.changes ?? {}) }
+  const changes: BookingInput = { ...bookingChanges }
   const merged: BookingInput = { ...asInput(before, oldRoomIds) }
 
   // Payments: the booking's recorded payments carry over unless `payments` replaces them.
@@ -285,7 +337,8 @@ export async function updateBooking(input: { id: number; changes: BookingInput; 
     if (taken.length) refuse(taken.map(t => `${t.room} is already booked by ${t.guestName} (booking ${t.bookingId}, ${t.checkIn} to ${t.checkOut}).`))
   }
 
-  if (input.dry_run) return { saved: false, checks_passed: true, warnings: check.warnings, booking: c }
+  if (input.dry_run)
+    return { saved: false, checks_passed: true, warnings: check.warnings, booking: c, ...(extras ? { extras: extras.map(extraOut) } : {}) }
 
   const roomsChanged = c.roomIds.length !== oldRoomIds.length || c.roomIds.some(id => !oldRoomIds.includes(id))
   // Same order as PATCH /api/bookings/[id]: rooms off first, then the booking, then the new
@@ -295,6 +348,7 @@ export async function updateBooking(input: { id: number; changes: BookingInput; 
     await db.update(bookings).set({ ...columns(c), updatedAt: new Date() }).where(eq(bookings.id, input.id))
     if (roomsChanged) await db.insert(bookingRooms).values(c.roomIds.map(roomId => ({ bookingId: input.id, roomId })))
     await replacePayments(input.id, c.payments)
+    if (extras) await replaceExtras(input.id, extras)
   } catch (e) {
     const clash = bookingClashMessage(e)
     if (!clash) throw e
