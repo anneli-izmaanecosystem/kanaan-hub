@@ -6,7 +6,8 @@ import { forwardToBot } from '@/lib/bot'
 // who phones instead of replying, a driver who texts the owner directly, a trip wedged
 // because someone never tapped a button. Runs in the WhatsApp service (lib/bot.ts).
 // PATCH body: { action: 'allocate' | 'cancel' | 'complete' | 'no_show', driverId?, reason? }, or
-// { action: 'edit', changes, dryRun? } for a trip added by hand that still waits for a driver.
+// { action: 'edit', changes, dryRun? }: flightNumber, flightArrivesAt and notes on any trip; the
+// rest only on a trip added by hand that still waits for a driver.
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { userId } = await auth()

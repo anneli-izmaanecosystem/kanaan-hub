@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Phone, MapPin, CreditCard, AlertTriangle, Plus } from 'lucide-react'
+import { Phone, MapPin, CreditCard, AlertTriangle, Plus, Plane, StickyNote } from 'lucide-react'
 import { cn, formatPhone, getJson } from '@/lib/utils'
 import { TripForm, type EditableTrip } from './trip-form'
 
@@ -16,6 +16,8 @@ type Trip = {
   passengers: number | null  // what the driver typed at the pickup; null until then
   driver: Driver | null
   addedByHand?: boolean  // entered on this board for a guest who phoned or emailed
+  // The owner's own details, editable on any trip (app/dashboard/transfers/trip-form.tsx).
+  flightNumber?: string | null; flightArrivesAt?: string | null; notes?: string | null
 }
 type DriverRow = { id: number; name: string; plate: string; onDuty: boolean; active: boolean }
 
@@ -269,6 +271,22 @@ function TripList({
                   <a href={`tel:${t.guestPhone}`} className="hover:text-gray-800 hover:underline">{formatPhone(t.guestPhone)}</a>
                 </p>
 
+                {(t.flightNumber || t.flightArrivesAt) && (
+                  <p className="mt-1 flex items-center gap-1.5 text-xs text-sky-800">
+                    <Plane size={12} className="shrink-0 text-sky-500" />
+                    {t.flightNumber && <span className="font-mono font-medium">{t.flightNumber}</span>}
+                    {t.flightNumber && t.flightArrivesAt && ' · '}
+                    {t.flightArrivesAt && <span>{t.direction === 'pickup' ? 'lands' : 'flight at'} {when(t.flightArrivesAt)}</span>}
+                  </p>
+                )}
+
+                {t.notes && (
+                  <p className="mt-1 flex items-start gap-1.5 text-xs text-gray-600">
+                    <StickyNote size={12} className="mt-0.5 shrink-0 text-gray-400" />
+                    <span className="whitespace-pre-line">{t.notes}</span>
+                  </p>
+                )}
+
                 {t.driver && (
                   <p className="mt-1 flex items-center gap-1.5 text-xs text-gray-600">
                     <Phone size={12} className="shrink-0 text-gray-400" />
@@ -307,15 +325,16 @@ function TripList({
                 <>
                   <Action onClick={() => act(t.id, 'complete')} disabled={busy === t.id}>Mark complete</Action>
                   <Action onClick={() => act(t.id, 'no_show')} disabled={busy === t.id}>No show</Action>
-                  {quiet && <Action onClick={() => edit(t)} disabled={busy === t.id}>Edit</Action>}
+                  {/* Every trip takes flight details and notes; only a quiet one takes the rest. */}
+                  <Action onClick={() => edit(t)} disabled={busy === t.id}>{quiet ? 'Edit' : 'Edit details'}</Action>
                   <Action onClick={() => act(t.id, 'cancel')} disabled={busy === t.id} danger>
                     {quiet ? 'Remove trip' : 'Cancel trip'}
                   </Action>
                 </>
               )}
 
-              {!LIVE.has(t.status) && !t.driver && t.status !== 'cancelled' && (
-                <span className="text-xs text-gray-400">Nothing to do.</span>
+              {!LIVE.has(t.status) && (
+                <Action onClick={() => edit(t)} disabled={busy === t.id}>{t.notes ? 'Edit notes' : 'Add notes'}</Action>
               )}
             </div>
           </div>

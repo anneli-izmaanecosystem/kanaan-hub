@@ -28,7 +28,8 @@ const INSTRUCTIONS =
   'and method; record a new one with add_booking_payment. Extra charges (food and drinks, day trips, transfers) are kept apart ' +
   'from the room in extras (update_booking); totals.balance_owed is what the guest owes in all. ' +
   'Transfers (Dispatch board, the WhatsApp car service): list_trips and get_trip read; create_trip adds a transfer arranged ' +
-  'outside the chat (phone, email) and update_trip corrects one while it still waits for a driver. Both send nobody anything: ' +
+  'outside the chat (phone, email) and update_trip changes one: flight number, flight time and notes on any trip, the rest only while a trip ' +
+  'added by hand still waits for a driver. Both send nobody anything: ' +
   'the trip waits on the board until the owner allocates a driver there. Times are South African. Run with dry_run first, ' +
   'show the owner the trip, then save.'
 
@@ -408,7 +409,10 @@ const tripFields = {
   guest_phone: { type: 'string', description: 'The guest\'s phone, e.g. +27721184460: the driver calls it, and the guest is messaged on it once a driver is allocated' },
   room_label: { type: ['string', 'null'], description: 'Room, e.g. Room 4' },
   fare: { type: ['number', 'null'], minimum: 0, description: 'Rand. Leave out for the chat\'s tariff for the place' },
-  note: { type: 'string', description: 'Kept on the trip\'s history, e.g. flight number or how it was booked' },
+  flight_number: { type: ['string', 'null'], description: 'The guest\'s flight, e.g. FA 123; null clears it' },
+  flight_at: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d$', description: 'YYYY-MM-DDTHH:MM, South African time: when the flight lands (pickup) or leaves (drop); null clears it' },
+  notes: { type: ['string', 'null'], description: 'The owner\'s notes, shown on the trip card, e.g. bags, how it was booked. Replaces any earlier notes (read them with get_trip first); null clears them. Nobody is sent them' },
+  note: { type: 'string', description: 'Why, for the trip\'s history only (not shown on the card), e.g. "guest emailed a new flight"' },
 }
 
 const TRIP_TOOLS: Tool[] = [
@@ -417,7 +421,7 @@ const TRIP_TOOLS: Tool[] = [
     title: 'Transfers on the Dispatch board',
     description:
       'Transfers departing between two dates (South African time, both inclusive; default today), soonest first: ' +
-      'direction, from and to, time, guest, room, phone, fare, status and driver. Cancelled, declined and no-show trips are left out unless include_finished.',
+      'direction, from and to, time, guest, room, phone, fare, flight, notes, status and driver. Cancelled, declined and no-show trips are left out unless include_finished.',
     inputSchema: {
       type: 'object',
       properties: { from: date('First day'), to: date('Last day'), include_finished: { type: 'boolean', default: false } },
@@ -453,8 +457,9 @@ const TRIP_TOOLS: Tool[] = [
     name: 'update_trip',
     title: 'Correct a transfer',
     description:
-      'Change a transfer that was added by hand and still waits for a driver; only the fields given change (date and time go together). ' +
-      'A trip booked in the chat, or one with a driver, cannot be changed here: cancel it on the board and add it again.',
+      'Change a transfer; only the fields given change (date and time go together). flight_number, flight_at and notes change on any trip, ' +
+      'chat bookings and trips with a driver included, and message nobody. The other fields change only on a trip added by hand that ' +
+      'still waits for a driver; for anything else cancel it on the board and add it again.',
     inputSchema: {
       type: 'object',
       properties: {

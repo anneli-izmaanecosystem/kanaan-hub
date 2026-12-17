@@ -16,7 +16,8 @@ export async function GET() {
 /**
  * POST /api/trips — a trip arranged outside the chat (a guest who phoned or emailed).
  * Body: { direction, guestName, guestPhone, scheduledAt, preset | placeName, roomLabel?,
- * fare?, note?, dryRun? }. Nobody is messaged: it waits on the board for a driver.
+ * fare?, flightNumber?, flightArrivesAt?, notes?, note?, dryRun? }. Nobody is messaged: it
+ * waits on the board for a driver.
  */
 export async function POST(req: NextRequest) {
   const { userId } = await auth()

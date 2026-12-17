@@ -69,6 +69,11 @@ trips = Table(
     Column("pickup_lat", Numeric(10, 7)),
     Column("pickup_lng", Numeric(10, 7)),
     Column("scheduled_at", DateTime),
+    # Flight details and notes, edited from the Hub on any trip (drizzle/0033). The Hub's
+    # migration must run before this service is deployed, as every trip select reads them.
+    Column("flight_number", Text),
+    Column("flight_arrives_at", DateTime),
+    Column("notes", Text),
     Column("fare", Numeric(10, 2)),
     Column("driver_id", Integer),
     Column("payment_ref", Text),

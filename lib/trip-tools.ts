@@ -39,6 +39,7 @@ type BotTrip = {
   driverId?: number | null
   passengers?: number | null
   addedByHand?: boolean
+  flightNumber?: string | null; flightArrivesAt?: string | null; notes?: string | null
   events?: { actor: string; event: string; detail: string | null; at: string }[]
 }
 
@@ -91,6 +92,10 @@ function shape(t: BotTrip) {
     duration_min: t.durationMin ?? null,
     driver: t.driver ? { name: t.driver.name, phone: t.driver.phone, plate: t.driver.plate, vehicle: t.driver.vehicle } : null,
     passengers: t.passengers ?? null,
+    flight_number: t.flightNumber ?? null,
+    // When the flight lands (pickup) or leaves (drop), South African time.
+    flight_at: t.flightArrivesAt ? `${sa(t.flightArrivesAt).date}T${sa(t.flightArrivesAt).time}` : null,
+    notes: t.notes ?? null,
     // Entered on the board or with create_trip rather than booked in the WhatsApp chat.
     added_by_hand: t.addedByHand ?? false,
     ...(t.events ? { events: t.events.map(e => ({ at: e.at, by: e.actor, event: e.event, detail: e.detail })) } : {}),
@@ -164,6 +169,14 @@ function toBody(a: Record<string, unknown>, partial: boolean) {
     else problems.push('fare must be an amount in rand, 0 or more')
   }
   if ('room_label' in a) body.roomLabel = a.room_label ?? null
+  if ('flight_number' in a) body.flightNumber = typeof a.flight_number === 'string' ? a.flight_number : ''
+  if ('flight_at' in a) {
+    const at = a.flight_at
+    if (at == null || at === '') body.flightArrivesAt = ''
+    else if (typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/.test(at)) body.flightArrivesAt = at
+    else problems.push('flight_at must be YYYY-MM-DDTHH:MM, South African time')
+  }
+  if ('notes' in a) body.notes = typeof a.notes === 'string' ? a.notes : ''
   if (typeof a.note === 'string' && a.note.trim()) body.note = a.note.trim()
   if (problems.length) throw new TripError(`Not saved:\n- ${problems.join('\n- ')}`)
   return body
@@ -186,7 +199,8 @@ export async function createTrip(a: Record<string, unknown>) {
   }
 }
 
-/** Corrections to a trip added by hand while it still waits for a driver. */
+/** Changes to a trip: flight details and notes on any trip; the rest only on a trip added
+ * by hand that still waits for a driver (the WhatsApp service says which when it refuses). */
 export async function updateTrip(a: { id: number; changes: Record<string, unknown>; dry_run?: boolean }) {
   if (!Number.isInteger(a.id)) throw new TripError('id must be a trip id from list_trips')
   const changes = a.changes ?? {}

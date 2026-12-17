@@ -4,6 +4,7 @@ import { BUDGET_REPORT_SQL, BUDGET_TRACKER_SQL, QBO_CONNECTIONS_SQL } from '@/li
 import { BOOKING_PAYMENTS_SQL } from '@/lib/db/booking-payments-migration'
 import { COMPLIANCE_SQL } from '@/lib/db/compliance-migration'
 import { BOOKING_EXTRAS_SQL } from '@/lib/db/booking-extras-migration'
+import { TRIP_DETAILS_SQL } from '@/lib/db/trip-details-migration'
 
 export async function POST() {
   const sql = neon(process.env.POSTGRES_URL!)
@@ -96,6 +97,8 @@ export async function POST() {
   for (const statement of COMPLIANCE_SQL) await sql.query(statement)
   // 0032: extra charges on bookings (drizzle/0032_booking_extras.sql)
   for (const statement of BOOKING_EXTRAS_SQL) await sql.query(statement)
+  // 0033: flight details and notes on trips (drizzle/0033_trip_flight_details.sql)
+  for (const statement of TRIP_DETAILS_SQL) await sql.query(statement)
 
   return NextResponse.json({ ok: true })
 }
